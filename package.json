@@ -1,0 +1,53 @@
+{
+  "name": "effect-ui-open-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "imports": {
+    "#app/*": "./src/app/*.ts",
+    "#routes/*": "./src/routes/*.ts",
+    "#features/*": "./src/features/*.ts",
+    "#shared/*": "./src/shared/*.ts",
+    "#test/*": "./src/test/*.ts"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build && vite build --ssr src/app/server.ts --outDir dist/server",
+    "start": "node dist/server/index.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:fuzz": "EFFECT_UI_TEST_FLUSH=first vitest run && EFFECT_UI_TEST_FLUSH=last vitest run",
+    "upgrade:effect-ui": "node scripts/upgrade-effect-ui.mjs",
+    "prepare": "effect-language-service patch"
+  },
+  "dependencies": {
+    "@effect/platform-node": "^4.1.7",
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@6679263",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "effect": "^4.1.7",
+    "lucide": "^1.87.0",
+    "tailwind-merge": "^3.7.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@effect/language-service": "^0.87.5",
+    "@effect/ui-devtools": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-devtools@6679263",
+    "@effect/vitest": "^4.1.7",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^22.19.0",
+    "happy-dom": "^21.0.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
