@@ -7,6 +7,9 @@ import { Toaster } from "@effect/ui-kit/Toaster";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { App } from "#app/app";
+import { ApiClient } from "#shared/api/client";
+import { ApiHttpClient } from "#shared/api/http-client";
+import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
 import { ClientConfig } from "#shared/config/client";
 import { ThemeStorage } from "#shared/lib/theme";
 import { AppRoute } from "#shared/routing/routes";
@@ -23,11 +26,21 @@ function readDehydratedState(): Renderer.State | undefined {
   }
 }
 
+const ClientConfigLive = ClientConfig.layerBrowser.pipe(Layer.orDie);
+const ApiHttpClientLive = ApiHttpClient.layerBrowser.pipe(Layer.provide(ClientConfigLive));
+const ApiClientLive = ApiClient.layer.pipe(
+  Layer.provide(ApiHttpClientLive),
+  Layer.provide(UnauthorizedHandler.layerNoop),
+);
+
 const BrowserCompositionRoot = Layer.mergeAll(
   BrowserRouter.layer({ routes: AppRoute }),
   ThemeStorage.layerBrowser,
   Toaster.layer,
-  ClientConfig.layerBrowser.pipe(Layer.orDie),
+  ClientConfigLive,
+  UnauthorizedHandler.layerNoop,
+  ApiHttpClientLive,
+  ApiClientLive,
 );
 
 const program = Effect.gen(function* () {

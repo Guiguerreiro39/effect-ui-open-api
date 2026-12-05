@@ -2,6 +2,7 @@ import * as HtmlServer from "@effect/ui/html/HtmlServer";
 import * as Router from "@effect/ui/Router";
 import { Toaster } from "@effect/ui-kit/Toaster";
 import * as Effect from "effect/Effect";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import * as HttpRouter from "effect/http/HttpRouter";
 import type * as HttpServerError from "effect/http/HttpServerError";
@@ -10,6 +11,10 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { App } from "#app/app";
+import { makeReverseProxyRoutes } from "#app/reverse-proxy";
+import { ApiClient } from "#shared/api/client";
+import { ApiHttpClient } from "#shared/api/http-client";
+import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
 import { ServerConfig } from "#shared/config/server";
 import { ThemeStorage } from "#shared/lib/theme";
 import { AppRoute } from "#shared/routing/routes";
@@ -32,13 +37,15 @@ function resolveRequestId(request: HttpServerRequest.HttpServerRequest): string 
   if (typeof incoming === "string" && incoming.trim().length > 0) {
     return incoming.trim();
   }
-  return crypto.randomUUID();
+  return `req_${crypto.randomUUID()}`;
 }
 
 function renderSsrResponse(
   request: HttpServerRequest.HttpServerRequest,
   renderDocument: (rendered: HtmlServer.Rendered<unknown>) => string,
   budgetMs: number,
+  serverConfigLayer: Layer.Layer<ServerConfig>,
+  sharedHttpClientLayer: Layer.Layer<HttpClient.HttpClient>,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> {
   return Effect.gen(function* () {
     const requestId = resolveRequestId(request);
@@ -68,10 +75,25 @@ function renderSsrResponse(
 
     const isNotFound = Option.isNone(resolvedOption) || resolvedOption.value.notFound;
 
+    const perRequestApiHttpLayer = ApiHttpClient.layerServerRequest({
+      cookie: request.headers.cookie,
+      authorization: request.headers.authorization,
+      origin: request.headers.origin,
+      requestId,
+    }).pipe(Layer.provide(sharedHttpClientLayer), Layer.provide(serverConfigLayer));
+
+    const perRequestApiClientLayer = ApiClient.layer.pipe(
+      Layer.provide(perRequestApiHttpLayer),
+      Layer.provide(UnauthorizedHandler.layerNoop),
+    );
+
     const perRequestLayer = Layer.mergeAll(
       Router.static({ routes: AppRoute, url: request.url }),
       ThemeStorage.layerServer,
       Toaster.layer,
+      UnauthorizedHandler.layerNoop,
+      perRequestApiHttpLayer,
+      perRequestApiClientLayer,
     );
 
     const rendered = yield* HtmlServer.renderToHtml(App, Router.props(AppRoute), {
@@ -96,7 +118,7 @@ function renderSsrResponse(
 
 /**
  * Shared Effect `HttpRouter` factory used identically by Vite dev (`entry-dev.ts`)
- * and production Node (`server.ts`), keeping zero Vite virtual imports here.
+ * and production Node (`server-runtime.ts` / `server.ts`), keeping zero Vite virtual imports here.
  */
 export function makeAppServerRouter(options: AppServerRouterOptions) {
   const tracerDisabledLayer = Layer.succeed(
@@ -118,9 +140,15 @@ export function makeAppServerRouter(options: AppServerRouterOptions) {
     ),
   );
 
+  const reverseProxyRoutes = makeReverseProxyRoutes();
+
   const ssrFallbackRoute = Layer.unwrap(
     Effect.gen(function* () {
       const config = yield* ServerConfig;
+      const sharedHttpClient = yield* HttpClient.HttpClient;
+      const serverConfigLayer = Layer.succeed(ServerConfig, config);
+      const sharedHttpClientLayer = Layer.succeed(HttpClient.HttpClient, sharedHttpClient);
+
       return HttpRouter.add("GET", "*", (request) =>
         Effect.gen(function* () {
           if (options.tryStaticFile !== undefined) {
@@ -141,11 +169,13 @@ export function makeAppServerRouter(options: AppServerRouterOptions) {
             request,
             options.renderDocument,
             config.ssrRenderBudgetMs,
+            serverConfigLayer,
+            sharedHttpClientLayer,
           );
         }),
       );
     }),
   );
 
-  return Layer.mergeAll(tracerDisabledLayer, healthRoute, ssrFallbackRoute);
+  return Layer.mergeAll(tracerDisabledLayer, healthRoute, reverseProxyRoutes, ssrFallbackRoute);
 }

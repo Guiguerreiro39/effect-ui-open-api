@@ -1,0 +1,40 @@
+[
+  { "op": "add", "path": "/paths/~1/get/operationId", "value": "getRoot" },
+  { "op": "add", "path": "/paths/~1health/get/operationId", "value": "getHealth" },
+  { "op": "add", "path": "/paths/~1ready/get/operationId", "value": "getReady" },
+  { "op": "add", "path": "/paths/~1api~1v1~1me/get/operationId", "value": "getMe" },
+  { "op": "add", "path": "/paths/~1api~1v1~1me/patch/operationId", "value": "updateMe" },
+  { "op": "add", "path": "/paths/~1api~1v1~1tasks/get/operationId", "value": "listTasks" },
+  { "op": "add", "path": "/paths/~1api~1v1~1tasks/post/operationId", "value": "createTask" },
+  { "op": "add", "path": "/paths/~1api~1v1~1tasks~1live/get/operationId", "value": "live" },
+  { "op": "add", "path": "/paths/~1api~1v1~1tasks~1{id}/get/operationId", "value": "getTask" },
+  { "op": "add", "path": "/paths/~1api~1v1~1tasks~1{id}/patch/operationId", "value": "updateTask" },
+  {
+    "op": "add",
+    "path": "/paths/~1api~1v1~1tasks~1{id}/delete/operationId",
+    "value": "deleteTask"
+  },
+  { "op": "add", "path": "/paths/~1api~1v1~1files/get/operationId", "value": "listFiles" },
+  { "op": "add", "path": "/paths/~1api~1v1~1files/post/operationId", "value": "uploadFile" },
+  {
+    "op": "add",
+    "path": "/paths/~1api~1v1~1files~1presign/post/operationId",
+    "value": "presignFileUpload"
+  },
+  {
+    "op": "add",
+    "path": "/paths/~1api~1v1~1files~1{id}~1complete/post/operationId",
+    "value": "completeFileUpload"
+  },
+  {
+    "op": "add",
+    "path": "/paths/~1api~1v1~1files~1{id}~1download/get/operationId",
+    "value": "downloadFile"
+  },
+  {
+    "op": "add",
+    "path": "/paths/~1api~1v1~1files~1{id}~1url/get/operationId",
+    "value": "getFileUrl"
+  },
+  { "op": "add", "path": "/paths/~1api~1v1~1files~1{id}/delete/operationId", "value": "deleteFile" }
+]

@@ -24,6 +24,8 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:fuzz": "EFFECT_UI_TEST_FLUSH=first vitest run && EFFECT_UI_TEST_FLUSH=last vitest run",
+    "generate:api": "mkdir -p src/shared/api/generated && openapigen --spec ./openapi.json --patch ./openapi.patch.json --format httpclient --name HonoOpenApiClient > src/shared/api/generated/client.ts",
+    "sync:openapi": "curl -fsS \"${API_INTERNAL_URL:-http://localhost:9999}/doc\" > ./openapi.json && pnpm generate:api",
     "upgrade:effect-ui": "node scripts/upgrade-effect-ui.mjs",
     "prepare": "effect-language-service patch"
   },
@@ -40,6 +42,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@effect/language-service": "^0.87.5",
+    "@effect/openapi-generator": "^4.2.0",
     "@effect/ui-devtools": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-devtools@6679263",
     "@effect/vitest": "^4.1.7",
     "@tailwindcss/vite": "^4.3.5",

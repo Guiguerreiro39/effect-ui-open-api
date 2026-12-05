@@ -5,6 +5,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import { makeAppServerRouter } from "#app/entry-server";
 import { ServerConfig } from "#shared/config/server";
+import { makeTestHttpClient } from "#test/fakes/http";
 
 const TEST_HTML_TEMPLATE = `<!doctype html>
 <html lang="en">
@@ -22,9 +23,13 @@ describe("makeAppServerRouter", () => {
     "serves untraced GET /health and per-request SSR with 404 on NotFound and echoed X-Request-Id",
     () =>
       Effect.gen(function* () {
+        const fakeHttp = makeTestHttpClient();
         const routerLayer = makeAppServerRouter({
           renderDocument: (rendered) => HtmlServer.document(TEST_HTML_TEMPLATE, rendered),
-        }).pipe(Layer.provide(ServerConfig.layerFromRecord({})));
+        }).pipe(
+          Layer.provide(ServerConfig.layerFromRecord({})),
+          Layer.provide(fakeHttp.httpClientLayer),
+        );
 
         const { handler, dispose } = HttpRouter.toWebHandler(routerLayer);
 
