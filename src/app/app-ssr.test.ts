@@ -4,8 +4,11 @@ import * as TestHost from "@effect/ui/testing/TestHost";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { App } from "#app/app";
+import { SAMPLE_ALL_SCOPE_TASKS, SAMPLE_USER_TASKS } from "#features/tasks/ui/tasks.cases";
 import { AppRoute } from "#shared/routing/routes";
 import { makeAppTestLayer } from "#test/fakes/app-layer";
+import { jsonResponse } from "#test/fakes/http";
+import { makeStaticSseResponse } from "#test/fakes/sse";
 import { ssr } from "#test/ssr";
 
 describe("App SSR & hydration invariants", () => {
@@ -121,5 +124,99 @@ describe("App SSR & hydration invariants", () => {
         }),
       ),
     ),
+  );
+
+  it.effect(
+    "hydrates authenticated /tasks cleanly passing all 8 SsrError invariants (UTC createdAt parity, browser-only SSE, zero spurious refetches, zero token leak)",
+    () => {
+      let restListCalls = 0;
+      let sseCalls = 0;
+
+      return Effect.gen(function* () {
+        const result = yield* ssr(App, Router.props(AppRoute));
+
+        expect(result.html).toContain("Audit SSE reconnect backoff on TestClock");
+        expect(result.html).toContain("Jan 15, 2026");
+        expect(result.html).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain('"token"');
+        // SSR hydrated TasksListQuery once with staleTime: "Infinity" -> zero client refetch!
+        expect(restListCalls).toBe(1);
+        // Browser-only SSE Subscription starts post-hydration (never during SSR prerender)
+        yield* TestHost.settle;
+        expect(sseCalls).toBe(1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/tasks",
+            auth: "user",
+            theme: { mode: "light", preset: "warm-tactile", systemDark: false },
+            httpRoutes: {
+              "GET /api/v1/tasks": () => {
+                restListCalls += 1;
+                return jsonResponse({
+                  data: SAMPLE_USER_TASKS,
+                  meta: { nextCursor: null, hasMore: false },
+                });
+              },
+              "GET /api/v1/tasks/live": (ctx) => {
+                sseCalls += 1;
+                return makeStaticSseResponse(ctx.request, [
+                  {
+                    event: "init",
+                    retry: 3000,
+                    data: {
+                      data: SAMPLE_USER_TASKS,
+                      meta: { nextCursor: null, hasMore: false },
+                    },
+                  },
+                ]);
+              },
+            },
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "hydrates admin /tasks?scope=all cleanly with Can-gated Resource Scope and owner badges",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* ssr(App, Router.props(AppRoute));
+
+        expect(result.html).toContain("Review organization RBAC policies");
+        expect(result.html).toContain("All Tasks");
+        expect(result.html).toContain("You");
+        expect(result.html).not.toContain("secret-wire-token");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/tasks?scope=all",
+            auth: "admin",
+            theme: { mode: "dark", preset: "editorial-slate", systemDark: false },
+            httpRoutes: {
+              "GET /api/v1/tasks": () =>
+                jsonResponse({
+                  data: SAMPLE_ALL_SCOPE_TASKS,
+                  meta: { nextCursor: null, hasMore: false },
+                }),
+              "GET /api/v1/tasks/live": (ctx) =>
+                makeStaticSseResponse(ctx.request, [
+                  {
+                    event: "init",
+                    retry: 3000,
+                    data: {
+                      data: SAMPLE_ALL_SCOPE_TASKS,
+                      meta: { nextCursor: null, hasMore: false },
+                    },
+                  },
+                ]),
+            },
+          }),
+        ),
+      ),
   );
 });

@@ -24,7 +24,17 @@ export interface TestHttpRequestContext extends RecordedHttpRequest {
 
 export type TestHttpResponseResult =
   | Response
-  | Effect.Effect<Response, HttpClientError.HttpClientError>;
+  | HttpClientResponse.HttpClientResponse
+  | Effect.Effect<
+      Response | HttpClientResponse.HttpClientResponse,
+      HttpClientError.HttpClientError
+    >;
+
+function isHttpClientResponse(
+  value: Response | HttpClientResponse.HttpClientResponse,
+): value is HttpClientResponse.HttpClientResponse {
+  return HttpClientResponse.TypeId in value;
+}
 
 export type TestHttpRouteHandler = (context: TestHttpRequestContext) => TestHttpResponseResult;
 
@@ -240,8 +250,10 @@ export function makeTestHttpClient(initialRoutes?: TestHttpRoutes): TestHttpClie
           }
 
           const result = matched.handle(context);
-          const webResponse = Effect.isEffect(result) ? yield* result : result;
-          return HttpClientResponse.fromWeb(request, webResponse);
+          const resolved = Effect.isEffect(result) ? yield* result : result;
+          return isHttpClientResponse(resolved)
+            ? resolved
+            : HttpClientResponse.fromWeb(request, resolved);
         }),
       ),
     Effect.succeed,

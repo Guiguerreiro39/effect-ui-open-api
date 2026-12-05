@@ -3,6 +3,7 @@ import * as View from "@effect/ui/View";
 import * as Schema from "effect/Schema";
 import { UserMenu } from "#features/auth/ui/user-menu";
 import { HomeRoutePage } from "#routes/home";
+import { TasksRoutePage } from "#routes/tasks";
 import { WorkspaceBody } from "#routes/workspace-page";
 import { AppRoute, AUTHENTICATED_NAV_LINKS, ProtectedRoute } from "#shared/routing/routes";
 import { AppShell } from "#shared/ui/app-shell";
@@ -38,18 +39,35 @@ export const LoggedInShell = Html.component({
       },
       slots: {
         userMenu: View.toNode(UserMenu(h, {})),
-        children: View.toNode(
+        children:
           route._tag === "Home"
-            ? HomeRoutePage(h, {
-                key: "home",
-                fallback: () => RouteErrorView(h, {}),
-              })
-            : WorkspaceBody(h, {
-                key: currentPath,
-                props: { activeRouteTag: route._tag },
-                fallback: () => RouteErrorView(h, {}),
-              }),
-        ),
+            ? View.toNode(
+                HomeRoutePage(h, {
+                  key: "home",
+                  fallback: () => RouteErrorView(h, {}),
+                }),
+              )
+            : route._tag === "Tasks"
+              ? View.toNode(
+                  TasksRoutePage(h, {
+                    key: "tasks",
+                    props: {
+                      ...(route.search.cursor !== undefined ? { cursor: route.search.cursor } : {}),
+                      ...(route.search.limit !== undefined ? { limit: route.search.limit } : {}),
+                      ...(route.search.scope !== undefined ? { scope: route.search.scope } : {}),
+                      ...(route.search.userId !== undefined ? { userId: route.search.userId } : {}),
+                      ...(route.search.status !== undefined ? { status: route.search.status } : {}),
+                    },
+                    fallback: () => RouteErrorView(h, {}),
+                  }),
+                )
+              : View.toNode(
+                  WorkspaceBody(h, {
+                    key: currentPath,
+                    props: { activeRouteTag: route._tag },
+                    fallback: () => RouteErrorView(h, {}),
+                  }),
+                ),
       },
     });
   },
