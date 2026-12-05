@@ -1,0 +1,51 @@
+or {
+  `vi.mock($args)` as $call where {
+    register_diagnostic(
+      span = $call,
+      message = "Do not use vi.mock in tests; substitute external boundaries via Effect Layers.",
+      severity = "error"
+    )
+  },
+  `vi.doMock($args)` as $call where {
+    register_diagnostic(
+      span = $call,
+      message = "Do not use vi.doMock in tests; substitute external boundaries via Effect Layers.",
+      severity = "error"
+    )
+  },
+  `vi.unstable_mockModule($args)` as $call where {
+    register_diagnostic(
+      span = $call,
+      message = "Do not use vi.unstable_mockModule in tests; substitute external boundaries via Effect Layers.",
+      severity = "error"
+    )
+  },
+  `globalThis.EventSource = $rhs` as $assign where {
+    register_diagnostic(
+      span = $assign,
+      message = "Do not patch globalThis.EventSource in tests; inject test SSE streams via Effect Layers.",
+      severity = "error"
+    )
+  },
+  `window.EventSource = $rhs` as $assign where {
+    register_diagnostic(
+      span = $assign,
+      message = "Do not patch window.EventSource in tests; inject test SSE streams via Effect Layers.",
+      severity = "error"
+    )
+  },
+  `globalThis.XMLHttpRequest = $rhs` as $assign where {
+    register_diagnostic(
+      span = $assign,
+      message = "Do not patch globalThis.XMLHttpRequest in tests; inject createXhr or UploadTransport Layers.",
+      severity = "error"
+    )
+  },
+  `window.XMLHttpRequest = $rhs` as $assign where {
+    register_diagnostic(
+      span = $assign,
+      message = "Do not patch window.XMLHttpRequest in tests; inject createXhr or UploadTransport Layers.",
+      severity = "error"
+    )
+  }
+}

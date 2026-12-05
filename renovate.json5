@@ -1,0 +1,49 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":separateMultipleMajorReleases"
+  ],
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "timezone": "UTC",
+  "schedule": ["before 4am on monday"],
+  "prConcurrentLimit": 5,
+  // URL-pinned @effect/ui* pkg.pr.new snapshots are bumped atomically via `pnpm upgrade:effect-ui <sha>` (ADR-0011).
+  "ignoreDeps": [
+    "@effect/ui",
+    "@effect/ui-kit",
+    "@effect/ui-devtools"
+  ],
+  "packageRules": [
+    {
+      "description": "Group Effect v4 ecosystem dependencies (excluding URL-pinned @effect/ui*)",
+      "matchPackagePatterns": ["^effect$", "^@effect/"],
+      "excludePackageNames": ["@effect/ui", "@effect/ui-kit", "@effect/ui-devtools"],
+      "groupName": "Effect v4 ecosystem"
+    },
+    {
+      "description": "Group Vite, Vitest, Tailwind v4, and happy-dom tooling",
+      "matchPackagePatterns": ["^vite$", "^vitest$", "^tailwindcss$", "^@tailwindcss/", "^happy-dom$"],
+      "groupName": "Vite / Vitest / Tailwind"
+    },
+    {
+      "description": "Group optional Tier 2 browser observability adapters",
+      "matchPackagePatterns": ["^@sentry/", "^@datadog/"],
+      "groupName": "Observability adapters"
+    },
+    {
+      "description": "Group Biome, TypeScript, and Git governance tooling",
+      "matchPackagePatterns": ["^@biomejs/", "^lefthook$", "^@commitlint/", "^typescript$", "^@types/node$"],
+      "groupName": "Lint & Git tooling"
+    },
+    {
+      "description": "Automerge minor and patch updates for devDependencies when CI passes",
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "branch"
+    }
+  ]
+}

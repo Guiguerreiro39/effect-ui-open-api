@@ -1,0 +1,6 @@
+allowBuilds:
+  lefthook: false
+
+peerDependencyRules:
+  allowedVersions:
+    "@effect/ui": "*"

@@ -1,0 +1,7 @@
+`import.meta.env` as $expr where {
+  register_diagnostic(
+    span = $expr,
+    message = "Do not read import.meta.env outside src/shared/config/**; inject ClientConfig instead.",
+    severity = "error"
+  )
+}

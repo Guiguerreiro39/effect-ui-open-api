@@ -1,0 +1,1645 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "ignoreUnknown": false,
+    "includes": [
+      "**",
+      "!!dist",
+      "!!coverage",
+      "!!.verification",
+      "!!biome-plugins",
+      "!!src/shared/api/generated",
+      "!!openapi.json",
+      "!!tsconfig.tsbuildinfo",
+      "!!**/*.md"
+    ]
+  },
+  "plugins": [
+    {
+      "path": "./biome-plugins/no-import-meta-env.grit",
+      "includes": ["src/**/*.ts", "!src/shared/config/**"]
+    },
+    {
+      "path": "./biome-plugins/no-test-mocking.grit",
+      "includes": ["src/**/*.test.ts", "src/test/**"]
+    }
+  ],
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "assist": {
+    "enabled": true,
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    },
+    "formatter": {
+      "enabled": true,
+      "indentStyle": "space",
+      "indentWidth": 2
+    },
+    "linter": {
+      "enabled": true
+    }
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        "noUnusedImports": "error",
+        "noUnusedVariables": "error"
+      },
+      "style": {
+        "noProcessEnv": "error",
+        "useFilenamingConvention": {
+          "level": "error",
+          "options": {
+            "strictCase": false,
+            "filenameCases": ["kebab-case"]
+          }
+        },
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "patterns": [
+              {
+                "group": [
+                  "react",
+                  "react/**",
+                  "react-dom",
+                  "react-dom/**",
+                  "@tanstack/**",
+                  "radix-ui",
+                  "radix-ui/**",
+                  "@radix-ui/**",
+                  "better-auth",
+                  "better-auth/**",
+                  "msw",
+                  "msw/**",
+                  "orval",
+                  "orval/**",
+                  "@orval/**",
+                  "dotenv",
+                  "dotenv/**",
+                  "date-fns",
+                  "date-fns/**",
+                  "lucide-react",
+                  "lucide-react/**",
+                  "recharts",
+                  "recharts/**",
+                  "sonner",
+                  "sonner/**",
+                  "vaul",
+                  "vaul/**",
+                  "cmdk",
+                  "cmdk/**",
+                  "input-otp",
+                  "input-otp/**",
+                  "react-day-picker",
+                  "react-day-picker/**",
+                  "react-resizable-panels",
+                  "react-resizable-panels/**",
+                  "next-themes",
+                  "next-themes/**",
+                  "tw-animate-css",
+                  "tw-animate-css/**",
+                  "shadcn",
+                  "shadcn/**"
+                ],
+                "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+              }
+            ]
+          }
+        }
+      },
+      "nursery": {
+        "useTailwindSortedClasses": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/shared/config/**",
+        "vite.config.ts",
+        "vitest.config.ts",
+        "scripts/**",
+        "src/test/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noProcessEnv": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/features/**", "src/shared/**"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noBarrelFile": "error",
+            "noReExportAll": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/app/**", "!src/app/**/*.test.ts", "!src/app/**/*.cases.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/routes/**", "!src/routes/**/*.test.ts", "!src/routes/**/*.cases.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["#app/*", "#app/**", "../app/**", "../../app/**", "../../../app/**"],
+                    "message": "Routes FSD Layer must not import upward from App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/features/**", "!src/features/**/*.test.ts", "!src/features/**/*.cases.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/auth/**",
+        "!src/features/auth/**/*.test.ts",
+        "!src/features/auth/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "#features/tasks/*",
+                      "#features/tasks/**",
+                      "../tasks/**",
+                      "../../tasks/**",
+                      "../../../tasks/**",
+                      "#features/files/*",
+                      "#features/files/**",
+                      "../files/**",
+                      "../../files/**",
+                      "../../../files/**",
+                      "#features/showcase/*",
+                      "#features/showcase/**",
+                      "../showcase/**",
+                      "../../showcase/**",
+                      "../../../showcase/**"
+                    ],
+                    "message": "Feature Slice auth must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/tasks/**",
+        "!src/features/tasks/**/*.test.ts",
+        "!src/features/tasks/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "#features/auth/*",
+                      "#features/auth/**",
+                      "../auth/**",
+                      "../../auth/**",
+                      "../../../auth/**",
+                      "#features/files/*",
+                      "#features/files/**",
+                      "../files/**",
+                      "../../files/**",
+                      "../../../files/**",
+                      "#features/showcase/*",
+                      "#features/showcase/**",
+                      "../showcase/**",
+                      "../../showcase/**",
+                      "../../../showcase/**"
+                    ],
+                    "message": "Feature Slice tasks must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/files/**",
+        "!src/features/files/**/*.test.ts",
+        "!src/features/files/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "#features/auth/*",
+                      "#features/auth/**",
+                      "../auth/**",
+                      "../../auth/**",
+                      "../../../auth/**",
+                      "#features/tasks/*",
+                      "#features/tasks/**",
+                      "../tasks/**",
+                      "../../tasks/**",
+                      "../../../tasks/**",
+                      "#features/showcase/*",
+                      "#features/showcase/**",
+                      "../showcase/**",
+                      "../../showcase/**",
+                      "../../../showcase/**"
+                    ],
+                    "message": "Feature Slice files must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/showcase/**",
+        "!src/features/showcase/**/*.test.ts",
+        "!src/features/showcase/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "#features/auth/*",
+                      "#features/auth/**",
+                      "../auth/**",
+                      "../../auth/**",
+                      "../../../auth/**",
+                      "#features/tasks/*",
+                      "#features/tasks/**",
+                      "../tasks/**",
+                      "../../tasks/**",
+                      "../../../tasks/**",
+                      "#features/files/*",
+                      "#features/files/**",
+                      "../files/**",
+                      "../../files/**",
+                      "../../../files/**"
+                    ],
+                    "message": "Feature Slice showcase must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/*/model/**",
+        "!src/features/*/model/**/*.test.ts",
+        "!src/features/*/model/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@effect/ui/html", "@effect/ui/html/*", "@effect/ui/html/**"],
+                    "message": "Feature model segments must remain host-agnostic and must not import @effect/ui/html*."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/auth/model/**",
+        "!src/features/auth/model/**/*.test.ts",
+        "!src/features/auth/model/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@effect/ui/html", "@effect/ui/html/*", "@effect/ui/html/**"],
+                    "message": "Feature Slice auth model segments must remain host-agnostic and must not import @effect/ui/html*."
+                  },
+                  {
+                    "group": [
+                      "#features/tasks/*",
+                      "#features/tasks/**",
+                      "../tasks/**",
+                      "../../tasks/**",
+                      "../../../tasks/**",
+                      "#features/files/*",
+                      "#features/files/**",
+                      "../files/**",
+                      "../../files/**",
+                      "../../../files/**",
+                      "#features/showcase/*",
+                      "#features/showcase/**",
+                      "../showcase/**",
+                      "../../showcase/**",
+                      "../../../showcase/**"
+                    ],
+                    "message": "Feature Slice auth must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/tasks/model/**",
+        "!src/features/tasks/model/**/*.test.ts",
+        "!src/features/tasks/model/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@effect/ui/html", "@effect/ui/html/*", "@effect/ui/html/**"],
+                    "message": "Feature Slice tasks model segments must remain host-agnostic and must not import @effect/ui/html*."
+                  },
+                  {
+                    "group": [
+                      "#features/auth/*",
+                      "#features/auth/**",
+                      "../auth/**",
+                      "../../auth/**",
+                      "../../../auth/**",
+                      "#features/files/*",
+                      "#features/files/**",
+                      "../files/**",
+                      "../../files/**",
+                      "../../../files/**",
+                      "#features/showcase/*",
+                      "#features/showcase/**",
+                      "../showcase/**",
+                      "../../showcase/**",
+                      "../../../showcase/**"
+                    ],
+                    "message": "Feature Slice tasks must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/files/model/**",
+        "!src/features/files/model/**/*.test.ts",
+        "!src/features/files/model/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@effect/ui/html", "@effect/ui/html/*", "@effect/ui/html/**"],
+                    "message": "Feature Slice files model segments must remain host-agnostic and must not import @effect/ui/html*."
+                  },
+                  {
+                    "group": [
+                      "#features/auth/*",
+                      "#features/auth/**",
+                      "../auth/**",
+                      "../../auth/**",
+                      "../../../auth/**",
+                      "#features/tasks/*",
+                      "#features/tasks/**",
+                      "../tasks/**",
+                      "../../tasks/**",
+                      "../../../tasks/**",
+                      "#features/showcase/*",
+                      "#features/showcase/**",
+                      "../showcase/**",
+                      "../../showcase/**",
+                      "../../../showcase/**"
+                    ],
+                    "message": "Feature Slice files must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/features/showcase/model/**",
+        "!src/features/showcase/model/**/*.test.ts",
+        "!src/features/showcase/model/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@effect/ui/html", "@effect/ui/html/*", "@effect/ui/html/**"],
+                    "message": "Feature Slice showcase model segments must remain host-agnostic and must not import @effect/ui/html*."
+                  },
+                  {
+                    "group": [
+                      "#features/auth/*",
+                      "#features/auth/**",
+                      "../auth/**",
+                      "../../auth/**",
+                      "../../../auth/**",
+                      "#features/tasks/*",
+                      "#features/tasks/**",
+                      "../tasks/**",
+                      "../../tasks/**",
+                      "../../../tasks/**",
+                      "#features/files/*",
+                      "#features/files/**",
+                      "../files/**",
+                      "../../files/**",
+                      "../../../files/**"
+                    ],
+                    "message": "Feature Slice showcase must not import from sibling Feature Slices."
+                  },
+                  {
+                    "group": [
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**",
+                      "../../../../app/**"
+                    ],
+                    "message": "Feature Slices must not import upward from Routes or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/shared/**", "!src/shared/**/*.test.ts", "!src/shared/**/*.cases.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "#features/*",
+                      "#features/**",
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../features/**",
+                      "../../features/**",
+                      "../../../features/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**"
+                    ],
+                    "message": "Shared FSD Layer must not depend on Features, Routes, or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/shared/routing/**",
+        "!src/shared/routing/**/*.test.ts",
+        "!src/shared/routing/**/*.cases.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@effect/ui/html", "@effect/ui/html/*", "@effect/ui/html/**"],
+                    "message": "Shared routing segment must remain host-agnostic and must not import @effect/ui/html*."
+                  },
+                  {
+                    "group": [
+                      "#features/*",
+                      "#features/**",
+                      "#routes/*",
+                      "#routes/**",
+                      "#app/*",
+                      "#app/**",
+                      "../features/**",
+                      "../../features/**",
+                      "../../../features/**",
+                      "../routes/**",
+                      "../../routes/**",
+                      "../../../routes/**",
+                      "../app/**",
+                      "../../app/**",
+                      "../../../app/**"
+                    ],
+                    "message": "Shared FSD Layer must not depend on Features, Routes, or App."
+                  },
+                  {
+                    "group": [
+                      "#test/*",
+                      "#test/**",
+                      "../test/**",
+                      "../../test/**",
+                      "../../../test/**",
+                      "../../../../test/**",
+                      "**/src/test/**"
+                    ],
+                    "message": "Production modules must not import from #test/* or src/test/**."
+                  },
+                  {
+                    "group": [
+                      "react",
+                      "react/**",
+                      "react-dom",
+                      "react-dom/**",
+                      "@tanstack/**",
+                      "radix-ui",
+                      "radix-ui/**",
+                      "@radix-ui/**",
+                      "better-auth",
+                      "better-auth/**",
+                      "msw",
+                      "msw/**",
+                      "orval",
+                      "orval/**",
+                      "@orval/**",
+                      "dotenv",
+                      "dotenv/**",
+                      "date-fns",
+                      "date-fns/**",
+                      "lucide-react",
+                      "lucide-react/**",
+                      "recharts",
+                      "recharts/**",
+                      "sonner",
+                      "sonner/**",
+                      "vaul",
+                      "vaul/**",
+                      "cmdk",
+                      "cmdk/**",
+                      "input-otp",
+                      "input-otp/**",
+                      "react-day-picker",
+                      "react-day-picker/**",
+                      "react-resizable-panels",
+                      "react-resizable-panels/**",
+                      "next-themes",
+                      "next-themes/**",
+                      "tw-animate-css",
+                      "tw-animate-css/**",
+                      "shadcn",
+                      "shadcn/**"
+                    ],
+                    "message": "React and legacy baseline packages are forbidden in effect-ui-open-api."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

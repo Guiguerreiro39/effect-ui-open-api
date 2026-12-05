@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+.verification
+.env
+.env.*
+!.env.example
+*.log
+tsconfig.tsbuildinfo
+.DS_Store

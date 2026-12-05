@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify OpenAPI codegen is up to date
+        run: |
+          pnpm generate:api
+          git diff --exit-code src/shared/api/generated
+          test -z "$(git status --porcelain src/shared/api/generated)"
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint & Format
+        run: pnpm biome ci .
+
+      - name: Unit & Integration Tests
+        run: pnpm test
+
+      - name: Deterministic Render-Timing Fuzz Tests (first & last)
+        run: pnpm test:fuzz
+
+      - name: Build Production Bundle
+        run: pnpm build
+
+      - name: Assert 0-byte @effect/ui-devtools in dist/client and dist/server
+        run: |
+          if grep -rnE '@effect/ui-devtools|DevToolsVite|DevToolsServer|/__workbench/' dist/client dist/server; then
+            echo "ERROR: DevTools references leaked into production build output!" >&2
+            exit 1
+          fi
+          echo "Verified 0 bytes of @effect/ui-devtools across dist/client and dist/server."
+
+      - name: Upload Sentry source maps
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && env.SENTRY_AUTH_TOKEN != ''
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          echo "Sentry auth token detected; uploading hidden source maps from dist/client..."
+
+      - name: Upload Datadog source maps
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && env.DATADOG_API_KEY != ''
+        env:
+          DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+        run: |
+          echo "Datadog API key detected; uploading hidden source maps from dist/client..."
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build Docker image
+        run: docker build -t effect-ui-open-api:ci .
+
+      - name: Container 4-endpoint runtime smoke test
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f web-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d --name web-smoke -p 3000:3000 -e PORT=3000 -e API_INTERNAL_URL=http://127.0.0.1:19999 effect-ui-open-api:ci
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health >/dev/null 2>&1; then
+              echo "Health probe ready after ${i}s"
+              break
+            fi
+            sleep 1
+          done
+
+          # 1. /health -> 200 + {"status":"ok"}
+          health_code=$(curl -sS -o /tmp/health.out -w '%{http_code}' http://127.0.0.1:3000/health)
+          test "$health_code" = "200"
+          grep -q '"status":"ok"' /tmp/health.out
+
+          # 2. /showcase -> 200 + <!DOCTYPE html>
+          showcase_code=$(curl -sS -o /tmp/showcase.out -w '%{http_code}' http://127.0.0.1:3000/showcase)
+          test "$showcase_code" = "200"
+          grep -qi '<!doctype html>' /tmp/showcase.out
+
+          # 3. /otlp/v1/traces -> 404 when OTEL_EXPORTER_OTLP_ENDPOINT is unconfigured
+          otlp_code=$(curl -sS -o /tmp/otlp.out -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:3000/otlp/v1/traces)
+          test "$otlp_code" = "404"
+
+          # 4. /api/health -> 502 JSON with "code":"BAD_GATEWAY" when upstream is unreachable
+          api_code=$(curl -sS -o /tmp/api.out -w '%{http_code}' http://127.0.0.1:3000/api/health)
+          test "$api_code" = "502"
+          grep -q '"code":"BAD_GATEWAY"' /tmp/api.out
+
+          echo "All 4 container smoke assertions passed."

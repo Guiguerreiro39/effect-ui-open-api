@@ -1,0 +1,44 @@
+services:
+  web:
+    image: effect-ui-open-api:local
+    build:
+      context: .
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+        VITE_APP_VERSION: ${VITE_APP_VERSION:-0.1.0}
+        VITE_OTLP_ENABLED: ${VITE_OTLP_ENABLED:-false}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        VITE_SENTRY_TRACES_SAMPLE_RATE: ${VITE_SENTRY_TRACES_SAMPLE_RATE:-0.2}
+        VITE_SENTRY_REPLAY_SAMPLE_RATE: ${VITE_SENTRY_REPLAY_SAMPLE_RATE:-0.1}
+        VITE_DD_APPLICATION_ID: ${VITE_DD_APPLICATION_ID:-}
+        VITE_DD_CLIENT_TOKEN: ${VITE_DD_CLIENT_TOKEN:-}
+        VITE_DD_SITE: ${VITE_DD_SITE:-datadoghq.com}
+        VITE_DD_SERVICE: ${VITE_DD_SERVICE:-effect-ui-open-api-web}
+        VITE_DD_SESSION_SAMPLE_RATE: ${VITE_DD_SESSION_SAMPLE_RATE:-100}
+        VITE_DD_REPLAY_SAMPLE_RATE: ${VITE_DD_REPLAY_SAMPLE_RATE:-20}
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://host.docker.internal:9999}
+      SSR_RENDER_BUDGET_MS: ${SSR_RENDER_BUDGET_MS:-500}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-effect-ui-open-api-web}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 15s
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
