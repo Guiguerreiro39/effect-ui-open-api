@@ -1,4 +1,5 @@
 import * as HtmlServer from "@effect/ui/html/HtmlServer";
+import * as MessageLog from "@effect/ui/MessageLog";
 import * as Router from "@effect/ui/Router";
 import { Toaster } from "@effect/ui-kit/Toaster";
 import * as Effect from "effect/Effect";
@@ -12,6 +13,7 @@ import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Socket from "effect/socket/Socket";
 import { App } from "#app/app";
 import { makeOtlpProxyRoutes } from "#app/otlp-proxy";
 import { makeReverseProxyRoutes } from "#app/reverse-proxy";
@@ -50,6 +52,12 @@ export interface AppServerRouterOptions {
     | undefined;
 }
 
+export function normalizeDevToolsLogUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  const wsUrl = trimmed.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://");
+  return wsUrl.endsWith("/log") ? wsUrl : `${wsUrl}/log`;
+}
+
 function resolveRequestId(request: HttpServerRequest.HttpServerRequest): string {
   const incoming = request.headers["x-request-id"];
   if (typeof incoming === "string" && incoming.trim().length > 0) {
@@ -64,6 +72,7 @@ function renderSsrResponse(
   budgetMs: number,
   serverConfigLayer: Layer.Layer<ServerConfig>,
   sharedHttpClientLayer: Layer.Layer<HttpClient.HttpClient>,
+  messageLog: MessageLog.MessageLog,
   renderTree?: AppServerRouterOptions["renderTree"],
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> {
   return Effect.gen(function* () {
@@ -173,6 +182,7 @@ function renderSsrResponse(
 
     const perRequestLayer = Layer.mergeAll(
       Router.static({ routes: AppRoute, url: request.url }),
+      Layer.succeed(MessageLog.MessageLog, messageLog),
       ThemeStorage.layerServer,
       Toaster.layer,
       UnauthorizedHandler.layerNoop,
@@ -245,10 +255,23 @@ export function makeAppServerRouter(options: AppServerRouterOptions) {
   const otlpProxyRoutes = makeOtlpProxyRoutes();
   const reverseProxyRoutes = makeReverseProxyRoutes();
 
+  const devtoolsLogLayer = Layer.unwrap(
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      if (Option.isNone(config.devtoolsLogUrl)) {
+        return Layer.empty;
+      }
+      return MessageLog.socket(normalizeDevToolsLogUrl(config.devtoolsLogUrl.value), {
+        host: "server",
+      }).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
+    }),
+  );
+
   const ssrFallbackRoute = Layer.unwrap(
     Effect.gen(function* () {
       const config = yield* ServerConfig;
       const sharedHttpClient = yield* HttpClient.HttpClient;
+      const messageLog = yield* MessageLog.MessageLog;
       const serverConfigLayer = Layer.succeed(ServerConfig, config);
       const sharedHttpClientLayer = Layer.succeed(HttpClient.HttpClient, sharedHttpClient);
 
@@ -274,12 +297,13 @@ export function makeAppServerRouter(options: AppServerRouterOptions) {
             config.ssrRenderBudgetMs,
             serverConfigLayer,
             sharedHttpClientLayer,
+            messageLog,
             options.renderTree,
           );
         }),
       );
     }),
-  );
+  ).pipe(Layer.provide(devtoolsLogLayer));
 
   return Layer.mergeAll(
     tracerDisabledLayer,

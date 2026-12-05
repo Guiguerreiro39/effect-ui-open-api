@@ -1,0 +1,15 @@
+.git
+.github
+.agents
+.verification
+biome-plugins
+node_modules
+dist
+coverage
+.env*
+*.log
+docs
+src/**/*.test.ts
+src/**/*.cases.ts
+src/test
+tests

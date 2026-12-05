@@ -1,5 +1,6 @@
 import * as Html from "@effect/ui/html/Html";
 import * as HtmlServer from "@effect/ui/html/HtmlServer";
+import * as MessageLog from "@effect/ui/MessageLog";
 import * as Router from "@effect/ui/Router";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -8,7 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Schema from "effect/Schema";
 import { AppProps } from "#app/app";
-import { makeAppServerRouter } from "#app/entry-server";
+import { makeAppServerRouter, normalizeDevToolsLogUrl } from "#app/entry-server";
 import { ServerConfig } from "#shared/config/server";
 import {
   SSR_RENDER_DURATION_METRIC_NAME,
@@ -301,6 +302,78 @@ describe("makeAppServerRouter (SSR pre-render auth guards & status contracts)", 
         } finally {
           yield* Effect.promise(() => dispose());
         }
+      }),
+  );
+
+  it.live(
+    "normalizes DEVTOOLS_LOG_URL and activates MessageLog.socket for SSR only when configured",
+    () =>
+      Effect.gen(function* () {
+        expect(normalizeDevToolsLogUrl("ws://127.0.0.1:4774")).toBe("ws://127.0.0.1:4774/log");
+        expect(normalizeDevToolsLogUrl("ws://127.0.0.1:4774/")).toBe("ws://127.0.0.1:4774/log");
+        expect(normalizeDevToolsLogUrl("ws://127.0.0.1:4774/log")).toBe("ws://127.0.0.1:4774/log");
+        expect(normalizeDevToolsLogUrl("http://127.0.0.1:4774")).toBe("ws://127.0.0.1:4774/log");
+
+        const observedFlags: Array<boolean> = [];
+        const probeTree = Effect.fnUntraced(function* () {
+          const log = yield* MessageLog.MessageLog;
+          observedFlags.push(log.enabled);
+          return {
+            html: "<div>ok</div>",
+            state: {},
+            model: undefined,
+            failures: [],
+            head: "",
+            htmlAttributes: "",
+            bodyAttributes: "",
+          } satisfies HtmlServer.Rendered<unknown>;
+        });
+
+        const fakeHttp = makeTestHttpClient({
+          "GET /api/auth/get-session": () => jsonResponse(null),
+        });
+
+        // Without DEVTOOLS_LOG_URL -> MessageLog.noop (enabled === false)
+        const withoutLog = HttpRouter.toWebHandler(
+          makeAppServerRouter({
+            renderDocument: (rendered) => HtmlServer.document(TEST_HTML_TEMPLATE, rendered),
+            renderTree: probeTree,
+          }).pipe(
+            Layer.provide(ServerConfig.layerFromRecord({})),
+            Layer.provide(fakeHttp.httpClientLayer),
+          ),
+        );
+        try {
+          const res = yield* Effect.promise(() =>
+            withoutLog.handler(new Request("http://localhost:3000/showcase")),
+          );
+          expect(res.status).toBe(200);
+        } finally {
+          yield* Effect.promise(() => withoutLog.dispose());
+        }
+
+        // With DEVTOOLS_LOG_URL -> MessageLog.socket (enabled === true)
+        const withLog = HttpRouter.toWebHandler(
+          makeAppServerRouter({
+            renderDocument: (rendered) => HtmlServer.document(TEST_HTML_TEMPLATE, rendered),
+            renderTree: probeTree,
+          }).pipe(
+            Layer.provide(
+              ServerConfig.layerFromRecord({ DEVTOOLS_LOG_URL: "ws://127.0.0.1:4774" }),
+            ),
+            Layer.provide(fakeHttp.httpClientLayer),
+          ),
+        );
+        try {
+          const res = yield* Effect.promise(() =>
+            withLog.handler(new Request("http://localhost:3000/showcase")),
+          );
+          expect(res.status).toBe(200);
+        } finally {
+          yield* Effect.promise(() => withLog.dispose());
+        }
+
+        expect(observedFlags).toEqual([false, true]);
       }),
   );
 });
