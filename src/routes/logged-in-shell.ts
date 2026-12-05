@@ -2,9 +2,9 @@ import * as Html from "@effect/ui/html/Html";
 import * as View from "@effect/ui/View";
 import * as Schema from "effect/Schema";
 import { UserMenu } from "#features/auth/ui/user-menu";
+import { FilesRoutePage } from "#routes/files";
 import { HomeRoutePage } from "#routes/home";
 import { TasksRoutePage } from "#routes/tasks";
-import { WorkspaceBody } from "#routes/workspace-page";
 import { AppRoute, AUTHENTICATED_NAV_LINKS, ProtectedRoute } from "#shared/routing/routes";
 import { AppShell } from "#shared/ui/app-shell";
 import { RouteErrorView } from "#shared/ui/router-feedback";
@@ -62,9 +62,9 @@ export const LoggedInShell = Html.component({
                   }),
                 )
               : View.toNode(
-                  WorkspaceBody(h, {
-                    key: currentPath,
-                    props: { activeRouteTag: route._tag },
+                  FilesRoutePage(h, {
+                    key: "files",
+                    props: { route },
                     fallback: () => RouteErrorView(h, {}),
                   }),
                 ),

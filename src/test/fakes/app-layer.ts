@@ -13,12 +13,14 @@ import {
   UnauthorizedHandler,
   type UnauthorizedHandlerShape,
 } from "#shared/api/unauthorized-handler";
+import { UploadFileRegistry } from "#shared/api/upload-file-registry";
 import { Authorization } from "#shared/auth/rbac";
 import { SessionProviderLayer } from "#shared/auth/session-provider";
 import { ClientConfig, type ClientEnvRecord } from "#shared/config/client";
 import { ThemeStorage, type ThemeStorageMemoryOptions } from "#shared/lib/theme";
 import { AppRoute } from "#shared/routing/routes";
 import { ThemeProviderLayer } from "#shared/ui/theme-provider";
+import { makeTestBrowserDownload, type TestBrowserDownloadHandle } from "./browser-download.ts";
 import {
   jsonResponse,
   makeTestHttpClient,
@@ -27,6 +29,7 @@ import {
   type TestHttpRouteRule,
   type TestHttpRoutes,
 } from "./http.ts";
+import { makeTestUploadTransport, type TestUploadTransportHandle } from "./upload.ts";
 
 export interface TestSessionOverrides {
   readonly id?: string | undefined;
@@ -171,6 +174,8 @@ export interface AppTestLayerOptions {
   readonly theme?: ThemeStorageMemoryOptions | undefined;
   readonly httpRoutes?: TestHttpRoutes | undefined;
   readonly httpClient?: TestHttpClientHandle | undefined;
+  readonly uploadTransport?: TestUploadTransportHandle | undefined;
+  readonly browserDownload?: TestBrowserDownloadHandle | undefined;
   readonly onUnauthorized?: UnauthorizedHandlerShape["onUnauthorized"] | undefined;
   readonly flush?: TestHost.Flush | undefined;
 }
@@ -203,6 +208,8 @@ export function makeAppServicesLayer(options: Omit<AppTestLayerOptions, "flush">
   );
   const authClientLayer = AuthClient.layer.pipe(Layer.provide(apiHttpClientLayer));
   const authSessionQueryLayer = AuthSessionQuery.layer.pipe(Layer.provide(authClientLayer));
+  const uploadTransport = options.uploadTransport ?? makeTestUploadTransport({ mode: "auto" });
+  const browserDownload = options.browserDownload ?? makeTestBrowserDownload();
 
   return Layer.mergeAll(
     Router.memory({ routes: AppRoute, url: options.url ?? "/" }),
@@ -219,6 +226,9 @@ export function makeAppServicesLayer(options: Omit<AppTestLayerOptions, "flush">
     authSessionQueryLayer,
     Authorization.layer,
     SessionProviderLayer,
+    uploadTransport.layer,
+    UploadFileRegistry.layer,
+    browserDownload.layer,
   );
 }
 

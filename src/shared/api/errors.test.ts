@@ -17,12 +17,15 @@ import {
   normalizeHttpResponseError,
   normalizeStatusError,
   PayloadTooLargeError,
+  parseStorageUploadError,
   RateLimitError,
   RequestTimeoutError,
   SchemaDecodeError,
   ServiceUnavailableError,
+  StorageUploadError,
   UnauthorizedError,
   UnknownError,
+  UploadAbortedError,
   ValidationError,
 } from "#shared/api/errors";
 import { HonoOpenApiClientError } from "#shared/api/generated/client";
@@ -383,6 +386,79 @@ describe("shared/api/errors", () => {
       expect(getNextCursorParam({ meta: { hasMore: true, nextCursor: null } })).toBeUndefined();
       expect(getNextCursorParam({ meta: { hasMore: true, nextCursor: "" } })).toBeUndefined();
       expect(getNextCursorParam({})).toBeUndefined();
+    });
+  });
+
+  describe("StorageUploadError and UploadAbortedError (ADR-0006, ADR-0009)", () => {
+    it("defensively parses JSON and S3/R2 XML error bodies and applies dynamic ErrorReporter getters", () => {
+      const xml403 = parseStorageUploadError({
+        status: 403,
+        responseText:
+          '<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Request has expired &amp; signature invalid</Message></Error>',
+      });
+      expect(xml403).toBeInstanceOf(StorageUploadError);
+      expect(xml403.status).toBe(403);
+      expect(xml403.code).toBe("AccessDenied");
+      expect(xml403.message).toBe("Request has expired & signature invalid");
+      expect(xml403.isNetworkError).toBe(false);
+      expect(ErrorReporter.isIgnored(xml403)).toBe(true);
+      expect(xml403[ErrorReporter.attributes]).toEqual({
+        "http.status_code": 403,
+        "storage.error_code": "AccessDenied",
+        "storage.network_error": false,
+      });
+      expect(Object.keys(xml403[ErrorReporter.attributes])).not.toContain("uploadUrl");
+      expect(Object.keys(xml403[ErrorReporter.attributes])).not.toContain("originalName");
+
+      const json500 = parseStorageUploadError({
+        status: 500,
+        responseText: JSON.stringify({
+          error: { code: "STORAGE_WRITE_FAILED", message: "Disk full" },
+        }),
+      });
+      expect(json500.status).toBe(500);
+      expect(json500.code).toBe("STORAGE_WRITE_FAILED");
+      expect(json500.message).toBe("Disk full");
+      expect(json500.isNetworkError).toBe(false);
+      expect(ErrorReporter.isIgnored(json500)).toBe(false);
+      expect(ErrorReporter.getSeverity(json500)).toBe("Error");
+      expect(json500[ErrorReporter.attributes]).toEqual({
+        "http.status_code": 500,
+        "storage.error_code": "STORAGE_WRITE_FAILED",
+        "storage.network_error": false,
+      });
+
+      const networkErr = parseStorageUploadError({
+        status: null,
+        isNetworkError: true,
+        fallbackMessage: "Network connection interrupted during storage upload",
+      });
+      expect(networkErr.status).toBeNull();
+      expect(networkErr.isNetworkError).toBe(true);
+      expect(ErrorReporter.isIgnored(networkErr)).toBe(false);
+      expect(ErrorReporter.getSeverity(networkErr)).toBe("Error");
+      expect(networkErr[ErrorReporter.attributes]).toEqual({
+        "http.status_code": null,
+        "storage.error_code": "NETWORK_ERROR",
+        "storage.network_error": true,
+      });
+    });
+
+    it("round-trips StorageUploadError through Schema and marks UploadAbortedError as ignored non-Defect", () => {
+      const original = new StorageUploadError({
+        status: 413,
+        code: "EntityTooLarge",
+        message: "Upload exceeds maximum allowed size",
+        isNetworkError: false,
+      });
+      const encoded = Schema.encodeUnknownSync(StorageUploadError)(original);
+      const decoded = Schema.decodeUnknownSync(StorageUploadError)(encoded);
+      expect(decoded).toBeInstanceOf(StorageUploadError);
+      expect(ErrorReporter.isIgnored(decoded)).toBe(true);
+
+      const aborted = new UploadAbortedError({ message: "Upload canceled" });
+      expect(aborted._tag).toBe("UploadAbortedError");
+      expect(ErrorReporter.isIgnored(aborted)).toBe(true);
     });
   });
 });

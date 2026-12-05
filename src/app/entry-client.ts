@@ -12,8 +12,11 @@ import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { ApiClient } from "#shared/api/client";
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
+import { UploadFileRegistry } from "#shared/api/upload-file-registry";
+import { UploadTransport } from "#shared/api/upload-transport";
 import { Authorization } from "#shared/auth/rbac";
 import { ClientConfig } from "#shared/config/client";
+import { BrowserDownload } from "#shared/lib/browser-download";
 import { ThemeStorage } from "#shared/lib/theme";
 import { AppRoute } from "#shared/routing/routes";
 
@@ -38,6 +41,10 @@ const ApiClientLive = ApiClient.layer.pipe(
 );
 const AuthClientLive = AuthClient.layer.pipe(Layer.provide(ApiHttpClientLive));
 const AuthSessionQueryLive = AuthSessionQuery.layer.pipe(Layer.provide(AuthClientLive));
+const UploadTransportLive = UploadTransport.layerBrowser.pipe(
+  Layer.provide(ClientConfigLive),
+  Layer.provide(UnauthorizedHandlerLive),
+);
 
 const BrowserCompositionRoot = Layer.mergeAll(
   BrowserRouter.layer({ routes: AppRoute }),
@@ -50,6 +57,9 @@ const BrowserCompositionRoot = Layer.mergeAll(
   AuthClientLive,
   AuthSessionQueryLive,
   Authorization.layer,
+  UploadTransportLive,
+  UploadFileRegistry.layer,
+  BrowserDownload.layerBrowser,
 );
 
 const program = Effect.gen(function* () {
