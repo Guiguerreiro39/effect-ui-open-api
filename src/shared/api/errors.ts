@@ -163,6 +163,51 @@ export class UnknownError extends Data.TaggedError("UnknownError")<{
   }
 }
 
+/**
+ * Typed storage upload error for presigned `PUT` transfers (`ADR-0006`, `ADR-0009`).
+ * - Dynamic `[ErrorReporter.ignore]`: `true` on expected `4xx` responses, `false` on `5xx`/network.
+ * - Dynamic `[ErrorReporter.severity]`: `"Error"` on `5xx` or network failures (`status === null`).
+ * - `[ErrorReporter.attributes]` emits ONLY `{ "http.status_code", "storage.error_code", "storage.network_error" }`,
+ *   strictly omitting `uploadUrl` (which contains bearer-like signatures) and `originalName`.
+ */
+export class StorageUploadError extends Schema.TaggedError<StorageUploadError>()(
+  "StorageUploadError",
+  {
+    status: Schema.NullOr(Schema.Number),
+    code: Schema.NullOr(Schema.String),
+    message: Schema.String,
+    isNetworkError: Schema.Boolean,
+  },
+) {
+  override get [ErrorReporter.ignore](): boolean {
+    return this.status !== null && this.status >= 400 && this.status < 500;
+  }
+
+  override get [ErrorReporter.severity](): "Error" | "Info" {
+    return this.status === null || this.status >= 500 ? "Error" : "Info";
+  }
+
+  override get [ErrorReporter.attributes](): Readonly<Record<string, unknown>> {
+    return {
+      "http.status_code": this.status,
+      "storage.error_code": this.code,
+      "storage.network_error": this.isNetworkError,
+    };
+  }
+}
+
+/**
+ * Non-`Defect` typed error representing an external XHR abort (`xhr.onabort`) (`ADR-0009`).
+ */
+export class UploadAbortedError extends Schema.TaggedError<UploadAbortedError>()(
+  "UploadAbortedError",
+  {
+    message: Schema.String,
+  },
+) {
+  override readonly [ErrorReporter.ignore] = true;
+}
+
 export type HttpApiError =
   | BadRequestError
   | UnauthorizedError
@@ -567,4 +612,100 @@ export function getNextCursorParam(lastPage: {
     return nextCursor;
   }
   return undefined;
+}
+
+export interface ParseStorageUploadErrorInput {
+  readonly status: number | null;
+  readonly responseText?: string | null | undefined;
+  readonly isNetworkError?: boolean | undefined;
+  readonly fallbackMessage?: string | undefined;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'");
+}
+
+function extractXmlTag(xml: string, tagName: string): string | undefined {
+  const match = new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)</${tagName}>`, "i").exec(xml);
+  if (match?.[1] === undefined) {
+    return undefined;
+  }
+  return readNonEmptyString(decodeXmlEntities(match[1]));
+}
+
+/**
+ * Defensively parses JSON (`{ error: { code, message } }` or flat `{ code, message }`)
+ * and S3/R2 XML (`<Error><Code>...</Code><Message>...</Message></Error>`) storage error
+ * responses into a `StorageUploadError` without capturing `uploadUrl` or `originalName`.
+ */
+export function parseStorageUploadError(input: ParseStorageUploadErrorInput): StorageUploadError {
+  const isNetworkError = input.isNetworkError === true || input.status === null;
+  const status = input.status;
+  const trimmed = typeof input.responseText === "string" ? input.responseText.trim() : "";
+
+  if (isNetworkError || status === null) {
+    return new StorageUploadError({
+      status: null,
+      code: "NETWORK_ERROR",
+      message: input.fallbackMessage ?? "Storage upload failed due to a network or CORS error.",
+      isNetworkError: true,
+    });
+  }
+
+  if (trimmed.length > 0) {
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (isRecord(parsed)) {
+          const nested = isRecord(parsed.error) ? parsed.error : undefined;
+          const code = readNonEmptyString(nested?.code) ?? readNonEmptyString(parsed.code) ?? null;
+          const message =
+            readNonEmptyString(nested?.message) ??
+            readNonEmptyString(parsed.message) ??
+            input.fallbackMessage ??
+            `Storage upload failed with HTTP ${status}.`;
+          return new StorageUploadError({
+            status,
+            code,
+            message,
+            isNetworkError: false,
+          });
+        }
+      } catch {
+        // Fall through to XML / plain text fallback.
+      }
+    }
+
+    if (trimmed.startsWith("<")) {
+      const xmlCode = extractXmlTag(trimmed, "Code") ?? null;
+      const xmlMessage = extractXmlTag(trimmed, "Message");
+      if (xmlCode !== null || xmlMessage !== undefined) {
+        return new StorageUploadError({
+          status,
+          code: xmlCode,
+          message:
+            xmlMessage ??
+            input.fallbackMessage ??
+            `Storage upload failed (${xmlCode ?? `HTTP ${status}`}).`,
+          isNetworkError: false,
+        });
+      }
+    }
+  }
+
+  return new StorageUploadError({
+    status,
+    code: DEFAULT_CODES[status] ?? `HTTP_${status}`,
+    message:
+      (trimmed.length > 0 && !trimmed.startsWith("<") ? trimmed : undefined) ??
+      input.fallbackMessage ??
+      DEFAULT_MESSAGES[status] ??
+      `Storage upload failed with HTTP ${status}.`,
+    isNetworkError: false,
+  });
 }

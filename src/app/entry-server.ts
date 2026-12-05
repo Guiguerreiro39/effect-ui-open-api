@@ -18,8 +18,11 @@ import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { ApiClient } from "#shared/api/client";
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
+import { UploadFileRegistry } from "#shared/api/upload-file-registry";
+import { UploadTransport } from "#shared/api/upload-transport";
 import { Authorization } from "#shared/auth/rbac";
 import { ServerConfig } from "#shared/config/server";
+import { BrowserDownload } from "#shared/lib/browser-download";
 import { ThemeStorage } from "#shared/lib/theme";
 import { guardRoute, isProtectedRoute } from "#shared/routing/guards";
 import { AppRoute } from "#shared/routing/routes";
@@ -145,6 +148,9 @@ function renderSsrResponse(
       perRequestAuthClientLayer,
       perRequestSessionQueryLayer,
       Authorization.layer,
+      UploadTransport.layerServer,
+      UploadFileRegistry.layer,
+      BrowserDownload.layerServer,
     );
 
     const rendered = yield* HtmlServer.renderToHtml(App, Router.props(AppRoute), {

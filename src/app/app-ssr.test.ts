@@ -4,8 +4,10 @@ import * as TestHost from "@effect/ui/testing/TestHost";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { App } from "#app/app";
+import { SAMPLE_ADMIN_FILE, SAMPLE_USER_FILE } from "#features/files/ui/files.cases";
 import { AppRoute } from "#shared/routing/routes";
 import { makeAppTestLayer } from "#test/fakes/app-layer";
+import { jsonResponse } from "#test/fakes/http";
 import { ssr } from "#test/ssr";
 
 describe("App SSR & hydration invariants", () => {
@@ -121,5 +123,66 @@ describe("App SSR & hydration invariants", () => {
         }),
       ),
     ),
+  );
+
+  it.effect(
+    "hydrates /files cleanly passing all 8 SsrError invariants with UTC-deterministic timestamps and zero session.token leakage",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* ssr(App, Router.props(AppRoute));
+
+        expect(result.html).toContain("Files &amp; Object Storage");
+        expect(result.html).toContain("architecture-spec.pdf");
+        expect(result.html).toContain("Jan 15, 2026, 10:30 UTC");
+        expect(result.html).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain('"token"');
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/files",
+            auth: "user",
+            theme: { mode: "light", preset: "warm-tactile", systemDark: false },
+            httpRoutes: {
+              "GET /api/v1/files": () =>
+                jsonResponse({
+                  data: [SAMPLE_USER_FILE],
+                  meta: { nextCursor: null, hasMore: false },
+                }),
+            },
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "hydrates admin /files?scope=all cleanly with Can-gated Resource Scope switcher and owner badges",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* ssr(App, Router.props(AppRoute));
+
+        expect(result.html).toContain("All Workspaces");
+        expect(result.html).toContain("release-metrics.csv");
+        expect(result.html).toContain("architecture-spec.pdf");
+        expect(result.html).toContain("Jan 16, 2026, 14:15 UTC");
+        expect(result.html).not.toContain("secret-wire-token");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/files?scope=all",
+            auth: "admin",
+            theme: { mode: "dark", preset: "editorial-slate", systemDark: false },
+            httpRoutes: {
+              "GET /api/v1/files": () =>
+                jsonResponse({
+                  data: [SAMPLE_ADMIN_FILE, SAMPLE_USER_FILE],
+                  meta: { nextCursor: null, hasMore: false },
+                }),
+            },
+          }),
+        ),
+      ),
   );
 });

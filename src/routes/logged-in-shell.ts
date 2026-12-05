@@ -2,6 +2,7 @@ import * as Html from "@effect/ui/html/Html";
 import * as View from "@effect/ui/View";
 import * as Schema from "effect/Schema";
 import { UserMenu } from "#features/auth/ui/user-menu";
+import { FilesRoutePage } from "#routes/files";
 import { HomeRoutePage } from "#routes/home";
 import { WorkspaceBody } from "#routes/workspace-page";
 import { AppRoute, AUTHENTICATED_NAV_LINKS, ProtectedRoute } from "#shared/routing/routes";
@@ -38,18 +39,29 @@ export const LoggedInShell = Html.component({
       },
       slots: {
         userMenu: View.toNode(UserMenu(h, {})),
-        children: View.toNode(
+        children:
           route._tag === "Home"
-            ? HomeRoutePage(h, {
-                key: "home",
-                fallback: () => RouteErrorView(h, {}),
-              })
-            : WorkspaceBody(h, {
-                key: currentPath,
-                props: { activeRouteTag: route._tag },
-                fallback: () => RouteErrorView(h, {}),
-              }),
-        ),
+            ? View.toNode(
+                HomeRoutePage(h, {
+                  key: "home",
+                  fallback: () => RouteErrorView(h, {}),
+                }),
+              )
+            : route._tag === "Files"
+              ? View.toNode(
+                  FilesRoutePage(h, {
+                    key: "files",
+                    props: { route },
+                    fallback: () => RouteErrorView(h, {}),
+                  }),
+                )
+              : View.toNode(
+                  WorkspaceBody(h, {
+                    key: currentPath,
+                    props: { activeRouteTag: route._tag },
+                    fallback: () => RouteErrorView(h, {}),
+                  }),
+                ),
       },
     });
   },
