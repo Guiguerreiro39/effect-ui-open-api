@@ -15,7 +15,7 @@ export class AuthCommandError extends Schema.TaggedError<AuthCommandError>()("Au
   issues: Schema.Array(ApiErrorDetailIssueSchema),
 }) {}
 
-function toAuthCommandError(error: AnyApiError): AuthCommandError {
+export function toAuthCommandError(error: AnyApiError): AuthCommandError {
   switch (error._tag) {
     case "ValidationError":
       return new AuthCommandError({

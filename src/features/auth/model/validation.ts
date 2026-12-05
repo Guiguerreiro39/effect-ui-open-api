@@ -40,6 +40,51 @@ export const SignUpValidation = Validation.make(
   { mode: "onBlur" },
 );
 
+export const ProfileValidation = Validation.make(
+  {
+    name: {
+      required: "Display name is required",
+      rules: [
+        [(value) => value.trim().length >= 1, "Display name is required"],
+        [
+          (value) => [...value.trim()].length <= 200,
+          "Display name must be 200 characters or fewer",
+        ],
+      ],
+    },
+    image: {
+      rules: [
+        [
+          (value) => value.trim().length === 0 || [...value.trim()].length <= 2048,
+          "Avatar URL must be 2048 characters or fewer",
+        ],
+      ],
+    },
+  },
+  { mode: "onBlur" },
+);
+
+export interface NormalizedProfilePayload {
+  readonly name: string;
+  readonly image: string | null;
+}
+
+/**
+ * Normalizes `ProfileCard` form values for `PATCH /api/v1/me` (`ADR-0010`):
+ * trims `name` and maps blank or whitespace-only `image` strings to `null`
+ * so the API's `minLength: 1 | null` schema never rejects cleared avatars with `422`.
+ */
+export function normalizeProfilePayload(values: {
+  readonly name: string;
+  readonly image: string;
+}): NormalizedProfilePayload {
+  const trimmedImage = values.image.trim();
+  return {
+    name: values.name.trim(),
+    image: trimmedImage.length > 0 ? trimmedImage : null,
+  };
+}
+
 /**
  * Normalizes a Better Auth user role string to `hono-open-api`'s two canonical roles
  * (`"admin" | "user"`, never `"viewer"`).

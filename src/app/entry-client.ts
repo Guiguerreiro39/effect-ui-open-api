@@ -12,6 +12,7 @@ import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { ApiClient } from "#shared/api/client";
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
+import { Authorization } from "#shared/auth/rbac";
 import { ClientConfig } from "#shared/config/client";
 import { ThemeStorage } from "#shared/lib/theme";
 import { AppRoute } from "#shared/routing/routes";
@@ -48,6 +49,7 @@ const BrowserCompositionRoot = Layer.mergeAll(
   ApiClientLive,
   AuthClientLive,
   AuthSessionQueryLive,
+  Authorization.layer,
 );
 
 const program = Effect.gen(function* () {

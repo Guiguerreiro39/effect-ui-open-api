@@ -43,13 +43,20 @@ describe("App SSR & hydration invariants", () => {
   );
 
   it.effect(
-    "hydrates authenticated Home route cleanly with LoggedInShell and zero session.token leakage",
+    "hydrates authenticated Dashboard / cleanly passing all 8 SsrError invariants with ProfileCard, quick-launch cards, Can scope, and zero session.token leakage",
     () =>
       Effect.gen(function* () {
         const result = yield* ssr(App, Router.props(AppRoute));
 
         expect(result.html).toContain("Effect UI Studio");
-        expect(result.html).toContain("Ada Lovelace");
+        expect(result.html).toContain("Welcome back, Ada Lovelace");
+        expect(result.html).toContain("Workspace Destinations");
+        expect(result.html).toContain("Open Tasks");
+        expect(result.html).toContain("Open Files");
+        expect(result.html).toContain("Explore Showcase");
+        expect(result.html).toContain("Your Profile");
+        expect(result.html).toContain("Personal scope");
+        expect(result.html).toContain("Jan 15, 2026");
         expect(result.html).toContain("Skip to main content");
         expect(result.html).not.toContain("secret-wire-token");
         expect(JSON.stringify(result.state)).not.toContain("secret-wire-token");
@@ -61,6 +68,28 @@ describe("App SSR & hydration invariants", () => {
             url: "/",
             auth: "user",
             theme: { mode: "dark", preset: "neo-brutalist", systemDark: false },
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "hydrates admin Dashboard / with Can-gated All workspaces badges and zero SsrError invariants violated",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* ssr(App, Router.props(AppRoute));
+
+        expect(result.html).toContain("Welcome back, Grace Hopper");
+        expect(result.html).toContain("All workspaces");
+        expect(result.html).toContain("admin");
+        expect(result.html).not.toContain("secret-wire-token");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/",
+            auth: "admin",
+            theme: { mode: "light", preset: "warm-tactile", systemDark: false },
           }),
         ),
       ),

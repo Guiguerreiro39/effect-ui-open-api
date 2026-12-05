@@ -13,6 +13,7 @@ import {
   UnauthorizedHandler,
   type UnauthorizedHandlerShape,
 } from "#shared/api/unauthorized-handler";
+import { Authorization } from "#shared/auth/rbac";
 import { SessionProviderLayer } from "#shared/auth/session-provider";
 import { ClientConfig, type ClientEnvRecord } from "#shared/config/client";
 import { ThemeStorage, type ThemeStorageMemoryOptions } from "#shared/lib/theme";
@@ -23,6 +24,7 @@ import {
   makeTestHttpClient,
   type TestHttpClientHandle,
   type TestHttpRouteHandler,
+  type TestHttpRouteRule,
   type TestHttpRoutes,
 } from "./http.ts";
 
@@ -100,37 +102,65 @@ function withWireToken(session: AuthEnvelope | null): unknown {
   };
 }
 
+function makeDefaultMeResponse(session: AuthEnvelope): Response {
+  return jsonResponse({
+    id: session.user.id,
+    name: session.user.name,
+    email: session.user.email,
+    emailVerified: session.user.emailVerified ?? true,
+    image: session.user.image ?? null,
+    role: session.user.role ?? "user",
+    createdAt: session.user.createdAt ?? "2026-01-15T10:00:00.000Z",
+    updatedAt: session.user.updatedAt ?? "2026-01-15T10:00:00.000Z",
+  });
+}
+
 function mergeDefaultSessionRoute(
   routes: TestHttpRoutes | undefined,
   auth: TestAuthPreset | undefined,
 ): TestHttpRoutes {
-  const defaultHandler: TestHttpRouteHandler = () =>
-    jsonResponse(withWireToken(resolveAuthPreset(auth)));
+  const resolvedSession = resolveAuthPreset(auth);
+  const defaultSessionHandler: TestHttpRouteHandler = () =>
+    jsonResponse(withWireToken(resolvedSession));
+  const defaultMeHandler: TestHttpRouteHandler | undefined =
+    resolvedSession !== null ? () => makeDefaultMeResponse(resolvedSession) : undefined;
 
   if (routes === undefined) {
-    return { "GET /api/auth/get-session": defaultHandler };
+    return {
+      "GET /api/auth/get-session": defaultSessionHandler,
+      ...(defaultMeHandler !== undefined ? { "GET /api/v1/me": defaultMeHandler } : {}),
+    };
   }
 
   if (Array.isArray(routes)) {
     const hasSessionRoute = routes.some((rule) => rule.label.includes("/api/auth/get-session"));
-    return hasSessionRoute
-      ? routes
-      : [
-          ...routes,
-          {
-            label: "GET /api/auth/get-session",
-            match: (ctx) => ctx.method === "GET" && ctx.pathname === "/api/auth/get-session",
-            handle: defaultHandler,
-          },
-        ];
+    const hasMeRoute = routes.some((rule) => rule.label.includes("/api/v1/me"));
+    const appended: Array<TestHttpRouteRule> = [...routes];
+    if (!hasSessionRoute) {
+      appended.push({
+        label: "GET /api/auth/get-session",
+        match: (ctx) => ctx.method === "GET" && ctx.pathname === "/api/auth/get-session",
+        handle: defaultSessionHandler,
+      });
+    }
+    if (!hasMeRoute && defaultMeHandler !== undefined) {
+      appended.push({
+        label: "GET /api/v1/me",
+        match: (ctx) => ctx.method === "GET" && ctx.pathname === "/api/v1/me",
+        handle: defaultMeHandler,
+      });
+    }
+    return appended;
   }
 
-  if ("GET /api/auth/get-session" in routes) {
-    return routes;
-  }
   return {
+    ...(!("GET /api/auth/get-session" in routes)
+      ? { "GET /api/auth/get-session": defaultSessionHandler }
+      : {}),
+    ...(defaultMeHandler !== undefined && !("GET /api/v1/me" in routes)
+      ? { "GET /api/v1/me": defaultMeHandler }
+      : {}),
     ...routes,
-    "GET /api/auth/get-session": defaultHandler,
   };
 }
 
@@ -187,6 +217,7 @@ export function makeAppServicesLayer(options: Omit<AppTestLayerOptions, "flush">
     apiClientLayer,
     authClientLayer,
     authSessionQueryLayer,
+    Authorization.layer,
     SessionProviderLayer,
   );
 }

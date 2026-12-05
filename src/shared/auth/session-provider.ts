@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { NullableAuthEnvelopeSchema } from "#shared/api/auth-client";
+import { AuthUserSchema, NullableAuthEnvelopeSchema } from "#shared/api/auth-client";
 import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { AuthSessionTag, UserScopedTag } from "#shared/api/query-tags";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
@@ -22,6 +22,7 @@ export type SessionTransition = typeof SessionTransitionSchema.Type;
 export const SessionSharedState = Schema.Struct({
   status: SessionStatusSchema,
   session: NullableAuthEnvelopeSchema,
+  user: Schema.NullOr(AuthUserSchema),
   lastTransition: Schema.NullOr(SessionTransitionSchema),
   signingOut: Schema.Boolean,
 });
@@ -240,6 +241,7 @@ export const SessionProvider = Html.component({
     value: ({ model }): SessionSharedState => ({
       status: model.status,
       session: model.session,
+      user: model.session?.user ?? null,
       lastTransition: model.lastTransition,
       signingOut: model.signingOut,
     }),

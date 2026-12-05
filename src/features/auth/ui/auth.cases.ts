@@ -1,10 +1,12 @@
 import * as Component from "@effect/ui/Component";
 import * as Html from "@effect/ui/html/Html";
 import * as Case from "@effect/ui/testing/Case";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SignInValidation, SignUpValidation } from "#features/auth/model/validation";
+import { ProfileCard } from "#features/auth/ui/profile-card";
 import { SignInForm } from "#features/auth/ui/sign-in-form";
 import { SignUpForm } from "#features/auth/ui/sign-up-form";
 import { UserMenu } from "#features/auth/ui/user-menu";
@@ -14,6 +16,7 @@ import { ThemeProvider, ThemeProviderLayer } from "#shared/ui/theme-provider";
 import { AppToastProvider } from "#shared/ui/toast";
 import { TooltipProvider } from "#shared/ui/tooltip";
 import { makeAppServicesLayer } from "#test/fakes/app-layer";
+import { jsonResponse } from "#test/fakes/http";
 
 const SignInHarness = Component.provide(
   Html.component({
@@ -165,5 +168,60 @@ export const UserMenuCases = Case.make(Component.provide(UserMenuHarness, Sessio
   admin: {
     props: {},
     layer: makeAppServicesLayer({ url: "/", auth: "admin" }),
+  },
+});
+
+const ProfileCardHarness = Component.provide(
+  Html.component({
+    name: "ProfileCardCaseHarness",
+    model: Schema.Null,
+    message: Schema.Never,
+  }).make({
+    init: () => null,
+    update: ($) => $.model,
+    view: (h) =>
+      ThemeProvider(h, {
+        view: () =>
+          AppToastProvider(h, {
+            children: TooltipProvider(h, {
+              view: () =>
+                SessionProvider(h, {
+                  view: () => h.div.class("mx-auto max-w-lg p-6").children(ProfileCard(h, {})),
+                }),
+            }),
+          }),
+      }),
+  }),
+  Layer.mergeAll(ThemeProviderLayer, SessionProviderLayer),
+);
+
+export const ProfileCardCases = Case.make(ProfileCardHarness, {
+  standardUser: {
+    props: {},
+    layer: makeAppServicesLayer({ url: "/", auth: "user" }),
+  },
+  admin: {
+    props: {},
+    layer: makeAppServicesLayer({ url: "/", auth: "admin" }),
+  },
+  queryError: {
+    props: {},
+    layer: makeAppServicesLayer({
+      url: "/",
+      auth: "user",
+      httpRoutes: {
+        "GET /api/v1/me": () =>
+          jsonResponse(
+            {
+              error: {
+                code: "SERVICE_UNAVAILABLE",
+                message: "Profile service temporarily unavailable",
+                requestId: "req-case-me-503",
+              },
+            },
+            { status: 503 },
+          ),
+      },
+    }),
   },
 });

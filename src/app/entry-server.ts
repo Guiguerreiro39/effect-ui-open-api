@@ -18,6 +18,7 @@ import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { ApiClient } from "#shared/api/client";
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
+import { Authorization } from "#shared/auth/rbac";
 import { ServerConfig } from "#shared/config/server";
 import { ThemeStorage } from "#shared/lib/theme";
 import { guardRoute, isProtectedRoute } from "#shared/routing/guards";
@@ -143,6 +144,7 @@ function renderSsrResponse(
       perRequestApiClientLayer,
       perRequestAuthClientLayer,
       perRequestSessionQueryLayer,
+      Authorization.layer,
     );
 
     const rendered = yield* HtmlServer.renderToHtml(App, Router.props(AppRoute), {

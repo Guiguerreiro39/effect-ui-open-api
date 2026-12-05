@@ -50,6 +50,30 @@ describe("makeAppServerRouter (SSR pre-render auth guards & status contracts)", 
             }
             return jsonResponse(null);
           },
+          "GET /api/v1/me": ({ headers }) => {
+            if (headers.cookie?.includes("better-auth.session_token=valid")) {
+              return jsonResponse({
+                id: TEST_USER_SESSION.user.id,
+                name: TEST_USER_SESSION.user.name,
+                email: TEST_USER_SESSION.user.email,
+                emailVerified: true,
+                image: null,
+                role: "user",
+                createdAt: "2026-01-15T10:00:00.000Z",
+                updatedAt: "2026-01-15T10:00:00.000Z",
+              });
+            }
+            return jsonResponse(
+              {
+                error: {
+                  code: "UNAUTHORIZED",
+                  message: "Authentication required",
+                  requestId: "req-me-unauth",
+                },
+              },
+              { status: 401 },
+            );
+          },
         });
 
         try {
