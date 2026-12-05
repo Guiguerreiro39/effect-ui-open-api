@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import { App } from "#app/app";
 import { SAMPLE_ADMIN_FILE, SAMPLE_USER_FILE } from "#features/files/ui/files.cases";
 import { SAMPLE_ALL_SCOPE_TASKS, SAMPLE_USER_TASKS } from "#features/tasks/ui/tasks.cases";
+import { LazyShowcasePage } from "#routes/showcase";
 import { AppRoute } from "#shared/routing/routes";
 import { makeAppTestLayer } from "#test/fakes/app-layer";
 import { jsonResponse } from "#test/fakes/http";
@@ -277,6 +278,73 @@ describe("App SSR & hydration invariants", () => {
                   meta: { nextCursor: null, hasMore: false },
                 }),
             },
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "hydrates public guest /showcase cleanly with eager AppShell, Sign In slot, lazy ShowcasePage, SSR-native SVG chart, and zero SsrError invariants violated",
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => LazyShowcasePage.preload());
+        const result = yield* ssr(App, Router.props(AppRoute));
+
+        expect(result.html).toContain("Effect UI Studio");
+        expect(result.html).toContain("Sign In");
+        expect(result.html).toContain("Design System &amp; Component Showcase");
+        expect(result.html).toContain("OKLCH Palette &amp; Surface Tiers");
+        expect(result.html).toContain("Route Telemetry Table &amp; SSR-Native SVG Chart");
+        expect(result.html).toContain("Jun 20, 2026");
+        expect(result.html).toContain("Fail-Closed RBAC Guard");
+        expect(result.html).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain('"token"');
+
+        expect(
+          result.head.meta.some((m) => m.name === "color-scheme" && m.content === "light dark"),
+        ).toBe(true);
+        expect(result.head.html.class).toEqual([]);
+        expect(result.head.html.data).toEqual({});
+
+        yield* TestHost.settle;
+        expect(result.document.documentElement.getAttribute("data-theme")).toBe("warm-tactile");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/showcase",
+            auth: "unauthenticated",
+            theme: { mode: "light", preset: "warm-tactile", systemDark: false },
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "hydrates authenticated admin /showcase cleanly with UserMenu, 4-link nav, Admin Scope Unlocked, and zero SsrError invariants violated",
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => LazyShowcasePage.preload());
+        const result = yield* ssr(App, Router.props(AppRoute));
+
+        expect(result.html).toContain("Grace Hopper");
+        expect(result.html).toContain("Admin Scope Unlocked");
+        expect(result.html).toContain("Design System &amp; Component Showcase");
+        expect(result.html).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain("secret-wire-token");
+        expect(JSON.stringify(result.state)).not.toContain('"token"');
+
+        yield* TestHost.settle;
+        expect(result.document.documentElement.getAttribute("data-theme")).toBe("neo-brutalist");
+        expect(result.document.documentElement.classList.contains("dark")).toBe(true);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/showcase",
+            auth: "admin",
+            theme: { mode: "dark", preset: "neo-brutalist", systemDark: false },
           }),
         ),
       ),

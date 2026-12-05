@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import { LoggedInShell } from "#routes/logged-in-shell";
 import { LoginRoutePage } from "#routes/login";
 import { NotFoundRoutePage } from "#routes/not-found";
-import { ShowcaseRoutePage } from "#routes/workspace-page";
+import { ShowcaseRoutePage } from "#routes/showcase";
 import {
   SessionProvider,
   SessionProviderLayer,

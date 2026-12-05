@@ -1,3 +1,4 @@
+import type * as Html from "@effect/ui/html/Html";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "#shared/lib/cn";
 
@@ -26,4 +27,13 @@ export type BadgeVariant = NonNullable<VariantProps<typeof badgeVariants>["varia
 
 export function badgeClass(variant?: BadgeVariant, className?: string): string {
   return cn(badgeVariants({ variant }), className);
+}
+
+export interface StyledBadgeOptions {
+  readonly variant?: BadgeVariant | undefined;
+  readonly className?: string | undefined;
+}
+
+export function Badge<Msg>(h: Html.H<Msg>, options: StyledBadgeOptions = {}) {
+  return h.span.class(badgeClass(options.variant, options.className));
 }
