@@ -93,6 +93,9 @@ export function applyUploadFileEvent(
         ...current,
         status: "uploading",
         stage: event.stage,
+        ...(event.stage === "presigning" || event.stage === "uploading"
+          ? { progress: 0, loadedBytes: 0, pendingFileId: Option.none() }
+          : {}),
         error: Option.none(),
       };
       break;

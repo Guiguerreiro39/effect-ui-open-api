@@ -22,6 +22,7 @@ import { UserScopedTag } from "#shared/api/query-tags";
 import { UploadFileRegistry } from "#shared/api/upload-file-registry";
 import { UploadedFileSchema, UploadTransport } from "#shared/api/upload-transport";
 import { BrowserDownload } from "#shared/lib/browser-download";
+import { reportDomainOrDefectError } from "#shared/observability/error-reporting";
 import { ResourceScopeSchema } from "#shared/routing/routes";
 
 export const FilesTag = Query.Tag("files");
@@ -284,24 +285,17 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
         const completeAndInvalidate = (
           fileId: string,
           emitStage: boolean,
-        ): Stream.Stream<UploadFileEvent, never, Query.Cache> =>
-          Stream.unwrap(
+        ): Stream.Stream<UploadFileEvent, never, Query.Cache> => {
+          const completeStream = Stream.unwrap(
             Effect.gen(function* () {
-              const prefix: Array<UploadFileEvent> = emitStage
-                ? [UploadFileEventSchema.StageChanged({ uploadId, attempt, stage: "completing" })]
-                : [];
               const result = yield* Effect.result(apiClient.completeFileUpload(fileId));
               if (result._tag === "Success") {
                 const file = normalizeFileRecord(result.success);
                 yield* registry.delete(uploadId);
                 yield* FilesListQuery.invalidate();
-                return Stream.fromIterable([
-                  ...prefix,
-                  UploadFileEventSchema.Completed({ uploadId, attempt, file }),
-                ]);
+                return Stream.succeed(UploadFileEventSchema.Completed({ uploadId, attempt, file }));
               }
-              return Stream.fromIterable([
-                ...prefix,
+              return Stream.succeed(
                 failEvent(
                   uploadId,
                   attempt,
@@ -310,9 +304,18 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
                   true,
                   Option.some(fileId),
                 ),
-              ]);
+              );
             }),
           );
+          return emitStage
+            ? Stream.concat(
+                Stream.succeed(
+                  UploadFileEventSchema.StageChanged({ uploadId, attempt, stage: "completing" }),
+                ),
+                completeStream,
+              )
+            : completeStream;
+        };
 
         const runFullPresigned = (): Stream.Stream<UploadFileEvent, never, Query.Cache> =>
           Stream.unwrap(
@@ -389,13 +392,21 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
                               UploadFileEventSchema.Canceled({ uploadId, attempt }),
                             );
                           }
-                          return Stream.succeed(
-                            failEvent(
-                              uploadId,
-                              attempt,
-                              "uploading",
-                              formatUploadErrorMessage(err),
-                              true,
+                          return Stream.unwrap(
+                            reportDomainOrDefectError(err, {
+                              operation: "PUT presigned-storage",
+                            }).pipe(
+                              Effect.as(
+                                Stream.succeed(
+                                  failEvent(
+                                    uploadId,
+                                    attempt,
+                                    "uploading",
+                                    formatUploadErrorMessage(err),
+                                    true,
+                                  ),
+                                ),
+                              ),
                             ),
                           );
                         }),
@@ -438,7 +449,14 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
                   ),
                 );
               }
-              const file = fileOption.value;
+              const rawFile = fileOption.value;
+              const file =
+                rawFile.type.trim().length === 0 && mimeType.trim().length > 0
+                  ? new File([rawFile], rawFile.name, {
+                      type: mimeType,
+                      lastModified: rawFile.lastModified,
+                    })
+                  : rawFile;
 
               const multipartStream = uploadTransport.uploadMultipart({ file }).pipe(
                 Stream.mapEffect((ev): Effect.Effect<UploadFileEvent, never, Query.Cache> => {
@@ -468,8 +486,20 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
                   if (err._tag === "UploadAbortedError") {
                     return Stream.succeed(UploadFileEventSchema.Canceled({ uploadId, attempt }));
                   }
-                  return Stream.succeed(
-                    failEvent(uploadId, attempt, "uploading", formatUploadErrorMessage(err), true),
+                  return Stream.unwrap(
+                    reportDomainOrDefectError(err, { operation: "POST /api/v1/files" }).pipe(
+                      Effect.as(
+                        Stream.succeed(
+                          failEvent(
+                            uploadId,
+                            attempt,
+                            "uploading",
+                            formatUploadErrorMessage(err),
+                            true,
+                          ),
+                        ),
+                      ),
+                    ),
                   );
                 }),
               );

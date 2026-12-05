@@ -201,10 +201,9 @@ export function makeDatadogBrowserLayer(
         }),
       );
 
-      return Layer.mergeAll(
-        ErrorReporter.layer([ddErrorReporter], { mergeWithExisting: true }),
-        Logger.layer([ddBreadcrumbLogger], { mergeWithExisting: true }),
-        subscriptionsLayer,
+      return subscriptionsLayer.pipe(
+        Layer.provideMerge(Logger.layer([ddBreadcrumbLogger], { mergeWithExisting: true })),
+        Layer.provideMerge(ErrorReporter.layer([ddErrorReporter], { mergeWithExisting: true })),
       );
     }),
   );

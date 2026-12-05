@@ -18,13 +18,13 @@ import {
   normalizeStatusError,
   PayloadTooLargeError,
   parseStorageUploadError,
-  RateLimitError,
-  RequestTimeoutError,
+  RateLimitedError,
   SchemaDecodeError,
   ServiceUnavailableError,
   StorageUploadError,
   UnauthorizedError,
   UnknownError,
+  UnsupportedMediaTypeError,
   UploadAbortedError,
   ValidationError,
 } from "#shared/api/errors";
@@ -38,11 +38,11 @@ describe("shared/api/errors", () => {
         [401, UnauthorizedError, "UnauthorizedError", true],
         [403, ForbiddenError, "ForbiddenError", true],
         [404, NotFoundError, "NotFoundError", true],
-        [408, RequestTimeoutError, "RequestTimeoutError", true],
         [409, ConflictError, "ConflictError", true],
         [413, PayloadTooLargeError, "PayloadTooLargeError", true],
+        [415, UnsupportedMediaTypeError, "UnsupportedMediaTypeError", true],
         [422, ValidationError, "ValidationError", true],
-        [429, RateLimitError, "RateLimitError", true],
+        [429, RateLimitedError, "RateLimitedError", true],
         [500, InternalServerError, "InternalServerError", false],
         [503, ServiceUnavailableError, "ServiceUnavailableError", false],
       ] as const;
@@ -93,6 +93,18 @@ describe("shared/api/errors", () => {
       expect(decoded).toBeInstanceOf(ValidationError);
       expect(decoded.issues).toEqual([{ code: "too_small", path: ["name"], message: "Required" }]);
       expect(ErrorReporter.isIgnored(decoded)).toBe(true);
+
+      const mediaErr = new UnsupportedMediaTypeError({
+        status: 415,
+        code: "UNSUPPORTED_MEDIA_TYPE",
+        message: "Unsupported media type",
+        requestId: "req-415",
+      });
+      const decodedMedia = Schema.decodeUnknownSync(UnsupportedMediaTypeError)(
+        Schema.encodeUnknownSync(UnsupportedMediaTypeError)(mediaErr),
+      );
+      expect(decodedMedia).toBeInstanceOf(UnsupportedMediaTypeError);
+      expect(ErrorReporter.isIgnored(decodedMedia)).toBe(true);
     });
   });
 

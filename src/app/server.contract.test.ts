@@ -1,5 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  request as nodeHttpRequest,
+  type ServerResponse,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +24,7 @@ const W3C_TRACEPARENT_PATTERN = /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 interface UpstreamFixture {
   readonly baseUrl: string;
   readonly abortObserved: () => Promise<boolean>;
+  readonly seenUrls: () => ReadonlyArray<string>;
   readonly close: () => Promise<void>;
 }
 
@@ -45,9 +51,11 @@ function startUpstreamServer(): Promise<UpstreamFixture> {
       resolveAbort = r;
     });
     const openSseResponses = new Set<ServerResponse>();
+    const seenUrlsList: Array<string> = [];
 
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = req.url ?? "/";
+      seenUrlsList.push(url);
 
       if (url === "/api") {
         res.writeHead(200, { "content-type": "application/json" });
@@ -134,6 +142,7 @@ function startUpstreamServer(): Promise<UpstreamFixture> {
       const address = server.address() as AddressInfo;
       resolvePromise({
         baseUrl: `http://127.0.0.1:${address.port}`,
+        seenUrls: () => [...seenUrlsList],
         abortObserved: () =>
           Promise.race([
             abortPromise,
@@ -329,6 +338,45 @@ describe("app/server production NodeHttpServer wire contract", () => {
             }),
           );
           expect(unconfiguredOtlp.status).toBe(404);
+
+          // 11. Reverse proxy rejects raw path traversal escaping /api/* and /_storage/* with 400
+          const sendRawPath = (rawPath: string) =>
+            new Promise<{ readonly status: number; readonly body: string }>((resolve, reject) => {
+              const req = nodeHttpRequest(
+                { host: "127.0.0.1", port, path: rawPath, method: "GET" },
+                (res) => {
+                  const chunks: Array<Buffer> = [];
+                  res.on("data", (chunk: Buffer) => chunks.push(chunk));
+                  res.on("end", () =>
+                    resolve({
+                      status: res.statusCode ?? 0,
+                      body: Buffer.concat(chunks).toString("utf8"),
+                    }),
+                  );
+                },
+              );
+              req.on("error", reject);
+              req.end();
+            });
+
+          const traversalApi = yield* Effect.promise(() => sendRawPath("/api/../secret-internal"));
+          expect(traversalApi.status).toBe(400);
+          expect(JSON.parse(traversalApi.body)).toMatchObject({
+            error: { code: "BAD_REQUEST" },
+          });
+
+          const traversalStorage = yield* Effect.promise(() =>
+            sendRawPath("/_storage/../secret-internal"),
+          );
+          expect(traversalStorage.status).toBe(400);
+
+          const traversalEncoded = yield* Effect.promise(() =>
+            sendRawPath("/api/%2e%2e/secret-internal"),
+          );
+          expect(traversalEncoded.status).toBe(400);
+
+          // Upstream must NEVER have received any traversal path!
+          expect(upstream.seenUrls().some((u) => u.includes("secret-internal"))).toBe(false);
         }),
       ),
   );
@@ -459,9 +507,11 @@ describe("app/server production NodeHttpServer wire contract", () => {
           );
           expect(tooLargeRes.status).toBe(413);
 
-          // 4. Verify /health and /otlp/* generated ZERO server spans (no infinite span loops)
+          // 4. Verify /health, /health?probe=1, and /otlp/* generated ZERO server spans (no infinite span loops)
           const healthRes = yield* Effect.promise(() => fetch(`${serverUrl}/health`));
           expect(healthRes.status).toBe(200);
+          const healthProbeRes = yield* Effect.promise(() => fetch(`${serverUrl}/health?probe=1`));
+          expect(healthProbeRes.status).toBe(200);
           expect(
             recordedSpanNames.filter((name) => name.includes("/otlp") || name.includes("/health")),
           ).toEqual([]);

@@ -252,4 +252,41 @@ describe("ProfileCard & Dashboard / HtmlPlay flows (Ticket #24)", () => {
         yield* errorPlay.expect(Locator.testId("profile-display-name")).toHaveText("Ada Lovelace");
       }).pipe(Effect.scoped, Effect.provide(makeCaseHostLayer())),
   );
+
+  it.effect(
+    "StartedEdit preserves null profile.image as empty Avatar URL instead of resurrecting stale session.user.image",
+    () => {
+      const staleSession = {
+        ...TEST_USER_SESSION,
+        user: {
+          ...TEST_USER_SESSION.user,
+          image: "https://old.example.com/stale-avatar.png",
+        },
+      };
+
+      const testHttp = makeTestHttpClient({
+        "GET /api/auth/get-session": () => jsonResponse(staleSession),
+        "GET /api/v1/me": () => jsonResponse(makeProfile({ image: null })),
+      });
+
+      return Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* TestHost.settle;
+
+        yield* play.click(HtmlLocator.role("button", { name: "Edit Profile" }));
+        yield* TestHost.settle;
+
+        yield* play.expect(HtmlLocator.label("Avatar URL")).toHaveValue("");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          makeAppTestLayer({
+            url: "/",
+            auth: { session: staleSession },
+            httpClient: testHttp,
+          }),
+        ),
+      );
+    },
+  );
 });

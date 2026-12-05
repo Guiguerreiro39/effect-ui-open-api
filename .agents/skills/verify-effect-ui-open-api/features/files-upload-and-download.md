@@ -5,7 +5,7 @@ Verifies `/files` direct multipart upload, 3-step `Presigned Upload` with determ
 ## Sub-features
 
 - `strategy-switching`: `StrategySwitcher` toggles between `[data-testid="strategy-auto"]`, `[data-testid="strategy-direct"]`, and `[data-testid="strategy-presigned"]`.
-- `direct-multipart-upload`: Uploads a small file via `POST /api/v1/files/upload` and adds the `ready` row to `Stored files`.
+- `direct-multipart-upload`: Uploads a small file via `POST /api/v1/files` and adds the `ready` row to `Stored files`.
 - `presigned-three-step-upload`: Executes `POST /api/v1/files/presign` → direct `PUT` to signed storage URL (`withCredentials: false`, determinate XHR progress) → `POST /api/v1/files/:id/complete`.
 - `upload-cancellation`: Canceling an active upload interrupts `UploadFileCommand` (`CommandInterrupted`), aborts the XHR, and leaves zero orphaned `ready` files.
 - `paired-downloads-and-delete`: `[data-testid="download-direct-<id>"]` and `[data-testid="download-presigned-<id>"]` deliver intact file content; `[data-testid="delete-file-<id>"]` opens `[data-testid="delete-file-dialog"]` and deletes upon confirming `[data-testid="confirm-delete-file-button"]`.
@@ -20,7 +20,7 @@ Verifies `/files` direct multipart upload, 3-step `Presigned Upload` with determ
 
 Preconditions: Stage A on `:3000`, live `hono-open-api` on `:9999` with object storage (`/_storage/*` or configured S3/R2) reachable, authenticated browser session.
 
-- **Direct upload**: Navigate to `/files`, click `[data-testid="strategy-direct"]`, and select a small test file (e.g. `.verification/sample.txt`). Record `seq`, wait via MCP `wait({ since, instance })` on `FilesWorkspace`, and assert Network shows `POST /api/v1/files/upload` (`201`) and the new `[data-testid="file-row-<id>"]` appears.
+- **Direct upload**: Navigate to `/files`, click `[data-testid="strategy-direct"]`, and select a small test file (e.g. `.verification/sample.txt`). Record `seq`, wait via MCP `wait({ since, instance })` on `FilesWorkspace`, and assert Network shows `POST /api/v1/files` (`201`) and the new `[data-testid="file-row-<id>"]` appears.
 - **3-step `Presigned Upload`**: Click `[data-testid="strategy-presigned"]` and upload a test file (e.g. 2–5 MiB binary or image). Inspect Network and MCP `list_entries({ field: { name: "uploadId", value: "<uploadId>" } })` + `get_chain`:
   1. `POST /api/v1/files/presign` returns `pending` file record + signed URL.
   2. `PUT` to signed storage URL sends zero `Cookie` / `Authorization` headers (`withCredentials: false`) and streams determinate progress in `[data-testid="upload-item-<uploadId>"]`.

@@ -58,12 +58,11 @@ const UploadTransportLive = UploadTransport.layerBrowser.pipe(
   Layer.provide(UnauthorizedHandlerLive),
 );
 
-const Tier1ObservabilityLive = Layer.mergeAll(
-  makeBrowserOtlpLayer().pipe(Layer.provide(ClientConfigLive)),
-  effectUiCrashLoggerLayer,
-  queryProblemsLoggerLayer,
-  slowPhasesMetricsLayer,
+const Tier1LoggersLive = effectUiCrashLoggerLayer.pipe(
+  Layer.provideMerge(makeBrowserOtlpLayer().pipe(Layer.provide(ClientConfigLive))),
 );
+
+const Tier1ObservabilityLive = Layer.mergeAll(Tier1LoggersLive, slowPhasesMetricsLayer);
 
 const Tier2ObservabilityLive: Layer.Layer<
   never,
@@ -97,7 +96,7 @@ const Tier2ObservabilityLive: Layer.Layer<
       adapterLayers.push(datadogModule.makeDatadogBrowserLayer());
     }
 
-    return adapterLayers.reduce((acc, next) => Layer.mergeAll(acc, next));
+    return adapterLayers.reduce((acc, next) => next.pipe(Layer.provideMerge(acc)));
   }),
 );
 
@@ -119,10 +118,10 @@ const BaseBrowserLayer = Layer.mergeAll(
   Tier1ObservabilityLive,
 );
 
-const BrowserCompositionRoot = browserErrorListenersLayer.pipe(
-  Layer.provideMerge(Tier2ObservabilityLive),
-  Layer.provideMerge(BaseBrowserLayer),
-);
+const BrowserCompositionRoot = Layer.mergeAll(
+  browserErrorListenersLayer,
+  queryProblemsLoggerLayer,
+).pipe(Layer.provideMerge(Tier2ObservabilityLive), Layer.provideMerge(BaseBrowserLayer));
 
 const program = Effect.gen(function* () {
   const container = document.getElementById("app");

@@ -20,12 +20,12 @@ import {
   NotFoundError,
   PayloadTooLargeError,
   parseStorageUploadError,
-  RateLimitError,
-  RequestTimeoutError,
+  RateLimitedError,
   SchemaDecodeError,
   ServiceUnavailableError,
   UnauthorizedError,
   UnknownError,
+  UnsupportedMediaTypeError,
   UploadAbortedError,
   ValidationError,
 } from "#shared/api/errors";
@@ -37,6 +37,7 @@ import {
   noopErrorReporterLayer,
   queryProblemsLoggerLayer,
   redactPii,
+  serverErrorReporterLayer,
 } from "#shared/observability/error-reporting";
 import { SessionTelemetry } from "#shared/observability/telemetry-user";
 import { makeAppTestLayer } from "#test/fakes/app-layer";
@@ -95,12 +96,6 @@ describe("shared/observability/error-reporting", () => {
           message: "missing",
           requestId: "r404",
         }),
-        new RequestTimeoutError({
-          status: 408,
-          code: "REQUEST_TIMEOUT",
-          message: "timeout",
-          requestId: "r408",
-        }),
         new ConflictError({
           status: 409,
           code: "CONFLICT",
@@ -113,6 +108,12 @@ describe("shared/observability/error-reporting", () => {
           message: "large",
           requestId: "r413",
         }),
+        new UnsupportedMediaTypeError({
+          status: 415,
+          code: "UNSUPPORTED_MEDIA_TYPE",
+          message: "unsupported",
+          requestId: "r415",
+        }),
         new ValidationError({
           status: 422,
           code: "VALIDATION_ERROR",
@@ -120,7 +121,7 @@ describe("shared/observability/error-reporting", () => {
           requestId: "r422",
           issues: [],
         }),
-        new RateLimitError({
+        new RateLimitedError({
           status: 429,
           code: "RATE_LIMIT_EXCEEDED",
           message: "slow",
@@ -465,6 +466,36 @@ describe("shared/observability/error-reporting", () => {
 
       expect(customConsoleErrors).toHaveLength(1);
       expect(JSON.stringify(customConsoleErrors[0])).toContain("Dev console check");
+
+      const jsonLines: Array<string> = [];
+      const prodLayer = serverErrorReporterLayer({
+        onError: (line) => jsonLines.push(line),
+      }).pipe(Layer.provide(SessionTelemetry.layerNoop));
+
+      yield* ErrorReporter.report(
+        Cause.fail(
+          new InternalServerError({
+            status: 500,
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Prod server defect",
+            requestId: "req-prod-500",
+          }),
+        ),
+      ).pipe(
+        Effect.annotateLogs({
+          "ssr.route": "Tasks",
+          password: "must-be-redacted-in-prod",
+        }),
+        Effect.provide(prodLayer),
+      );
+
+      expect(jsonLines).toHaveLength(1);
+      const parsed = JSON.parse(jsonLines[0] ?? "{}") as Record<string, unknown>;
+      expect(parsed.event).toBe("error_report");
+      expect(parsed.message).toBe("Prod server defect");
+      expect(parsed.severity).toBe("Error");
+      expect(jsonLines[0]).not.toContain("must-be-redacted-in-prod");
+      expect(jsonLines[0]).toContain("[REDACTED]");
     }),
   );
 });

@@ -5,6 +5,7 @@ import * as Router from "@effect/ui/Router";
 import * as Locator from "@effect/ui/testing/Locator";
 import * as TestHost from "@effect/ui/testing/TestHost";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
@@ -16,7 +17,7 @@ import {
   SAMPLE_PENDING_FILE,
   SAMPLE_USER_FILE,
 } from "#features/files/ui/files.cases";
-import { InternalServerError } from "#shared/api/errors";
+import { InternalServerError, parseStorageUploadError } from "#shared/api/errors";
 import { UploadFileRegistry } from "#shared/api/upload-file-registry";
 import { AppRoute } from "#shared/routing/routes";
 import { makeAppTestLayer, makeCaseHostLayer } from "#test/fakes/app-layer";
@@ -28,6 +29,7 @@ import {
   makeTestHttpClient,
   TestHttpRecorder,
 } from "#test/fakes/http";
+import { makeTestErrorReporter } from "#test/fakes/observability";
 import { makeTestUploadTransport } from "#test/fakes/upload";
 
 function makeSizedFile(name: string, type: string, sizeBytes: number): File {
@@ -436,5 +438,244 @@ describe("FilesWorkspace HtmlPlay & Workbench Case flows (Ticket #26)", () => {
 
       return Effect.andThen(verifyNonAdminClamp, verifyAdminFlows);
     },
+  );
+
+  it.effect(
+    "emits Finalizing eagerly during Step 3, resets progress on 409 UPLOAD_EXPIRED fallback, preserves inferred MIME on direct upload, and reports 5xx/StorageUploadError defects to ErrorReporter",
+    () =>
+      Effect.gen(function* () {
+        // 1. Eager "Finalizing…" while Step 3 completeFileUpload is in flight
+        const completeGate = yield* Deferred.make<void>();
+        const autoTransport = makeTestUploadTransport({ mode: "auto" });
+        const pendingRecord: FileRecord = {
+          ...SAMPLE_USER_FILE,
+          id: "file-pre-eager",
+          originalName: "big.pdf",
+          status: "pending",
+        };
+        const readyRecord: FileRecord = { ...pendingRecord, status: "ready" };
+
+        yield* Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          yield* TestHost.settle;
+          yield* play.click(Locator.testId("strategy-presigned"));
+          yield* play.click(HtmlLocator.role("button", { name: "Choose Files" }));
+          yield* TestFiles.choose([makeSizedFile("big.pdf", "application/pdf", 2048)]);
+          yield* TestHost.settle;
+
+          yield* play.expect(Locator.testId("upload-item-upload-1")).toHaveText(/Finalizing/);
+          yield* Deferred.succeed(completeGate, undefined);
+          yield* TestHost.settle;
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeAppTestLayer({
+              url: "/files",
+              auth: "user",
+              uploadTransport: autoTransport,
+              httpRoutes: {
+                "GET /api/v1/files": () =>
+                  jsonResponse({ data: [], meta: { nextCursor: null, hasMore: false } }),
+                "POST /api/v1/files/presign": () =>
+                  jsonResponse(
+                    { uploadUrl: "https://storage.example.com/signed-put", file: pendingRecord },
+                    { status: 201 },
+                  ),
+                "POST /api/v1/files/file-pre-eager/complete": () =>
+                  Deferred.await(completeGate).pipe(Effect.as(jsonResponse(readyRecord))),
+              },
+            }),
+          ),
+        );
+
+        // 2. Presigned Retry falling back from 409 UPLOAD_EXPIRED resets progress from 100% -> 10%
+        const retryTransport = makeTestUploadTransport({ mode: "manual" });
+        let completeCalls = 0;
+        const pendingRetry: FileRecord = {
+          ...SAMPLE_USER_FILE,
+          id: "file-pre-retry",
+          originalName: "retry.pdf",
+          status: "pending",
+        };
+        yield* Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          yield* TestHost.settle;
+          yield* play.click(Locator.testId("strategy-presigned"));
+          yield* play.click(HtmlLocator.role("button", { name: "Choose Files" }));
+          yield* TestFiles.choose([makeSizedFile("retry.pdf", "application/pdf", 1000)]);
+          yield* TestHost.settle;
+
+          const put1 = retryTransport.transfers[0];
+          if (put1?.kind !== "presigned") throw new Error("Expected put1");
+          put1.emitProgress(1000, 1000, 100);
+          put1.complete();
+          yield* TestHost.settle;
+
+          yield* play.click(HtmlLocator.role("button", { name: /Retry/ }));
+          yield* TestHost.settle;
+
+          const put2 = retryTransport.transfers[1];
+          if (put2?.kind !== "presigned") throw new Error("Expected put2");
+          put2.emitProgress(100, 1000, 10);
+          yield* TestHost.settle;
+
+          yield* play.expect(Locator.testId("upload-item-upload-1")).toHaveText(/10%/);
+          put2.complete();
+          yield* TestHost.settle;
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeAppTestLayer({
+              url: "/files",
+              auth: "user",
+              uploadTransport: retryTransport,
+              httpRoutes: {
+                "GET /api/v1/files": () =>
+                  jsonResponse({ data: [], meta: { nextCursor: null, hasMore: false } }),
+                "POST /api/v1/files/presign": () =>
+                  jsonResponse(
+                    { uploadUrl: "https://storage.example.com/signed-put", file: pendingRetry },
+                    { status: 201 },
+                  ),
+                "POST /api/v1/files/file-pre-retry/complete": () => {
+                  completeCalls += 1;
+                  if (completeCalls === 1) {
+                    return jsonResponse(
+                      { error: { code: "INTERNAL_ERROR", message: "temp 500", requestId: "r1" } },
+                      { status: 500 },
+                    );
+                  }
+                  if (completeCalls === 2) {
+                    return jsonResponse(
+                      { error: { code: "UPLOAD_EXPIRED", message: "expired", requestId: "r2" } },
+                      { status: 409 },
+                    );
+                  }
+                  return jsonResponse({ ...pendingRetry, status: "ready" });
+                },
+              },
+            }),
+          ),
+        );
+
+        // 3. Direct multipart preserves inferred extension-to-MIME when file.type === ""
+        const mimeTransport = makeTestUploadTransport({ mode: "manual" });
+        yield* Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          yield* TestHost.settle;
+          yield* play.click(HtmlLocator.role("button", { name: "Choose Files" }));
+          yield* TestFiles.choose([new File(["col1,col2\n1,2"], "report.csv", { type: "" })]);
+          yield* TestHost.settle;
+
+          const transfer = mimeTransport.transfers[0];
+          if (transfer?.kind !== "multipart") {
+            throw new Error("Expected multipart transfer");
+          }
+          expect(transfer.options.file.type).toBe("text/csv");
+          const fd = new FormData();
+          fd.append("file", transfer.options.file);
+          const wireBody = yield* Effect.promise(() => new Response(fd).text());
+          expect(wireBody).toContain("text/csv");
+          expect(wireBody).not.toContain("application/octet-stream");
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeAppTestLayer({
+              url: "/files",
+              auth: "user",
+              uploadTransport: mimeTransport,
+              httpRoutes: {
+                "GET /api/v1/files": () =>
+                  jsonResponse({ data: [], meta: { nextCursor: null, hasMore: false } }),
+              },
+            }),
+          ),
+        );
+
+        // 4. ErrorReporter receives StorageUploadError 503 AND direct multipart 500 defects
+        const storageReporter = makeTestErrorReporter({ mergeWithExisting: false });
+        const storageFailTransport = makeTestUploadTransport({ mode: "manual" });
+        yield* Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          yield* TestHost.settle;
+          yield* play.click(Locator.testId("strategy-presigned"));
+          yield* play.click(HtmlLocator.role("button", { name: "Choose Files" }));
+          yield* TestFiles.choose([makeSizedFile("fail.pdf", "application/pdf", 1000)]);
+          yield* TestHost.settle;
+
+          const put = storageFailTransport.transfers[0];
+          if (put?.kind !== "presigned") throw new Error("Expected presigned transfer");
+          put.fail(
+            parseStorageUploadError({
+              status: 503,
+              responseText:
+                "<Error><Code>ServiceUnavailable</Code><Message>R2 outage</Message></Error>",
+            }),
+          );
+          yield* TestHost.settle;
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeAppTestLayer({
+              url: "/files",
+              auth: "user",
+              uploadTransport: storageFailTransport,
+              errorReporter: storageReporter,
+              httpRoutes: {
+                "GET /api/v1/files": () =>
+                  jsonResponse({ data: [], meta: { nextCursor: null, hasMore: false } }),
+                "POST /api/v1/files/presign": () =>
+                  jsonResponse(
+                    {
+                      uploadUrl: "https://storage.example.com/signed-put?X-Amz-Signature=secret",
+                      file: { ...SAMPLE_USER_FILE, id: "file-503", status: "pending" },
+                    },
+                    { status: 201 },
+                  ),
+              },
+            }),
+          ),
+        );
+        expect(storageReporter.reports()).toHaveLength(1);
+
+        const directReporter = makeTestErrorReporter({ mergeWithExisting: false });
+        const directFailTransport = makeTestUploadTransport({ mode: "manual" });
+        yield* Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          yield* TestHost.settle;
+          yield* play.click(HtmlLocator.role("button", { name: "Choose Files" }));
+          yield* TestFiles.choose([makeSizedFile("fail-direct.txt", "text/plain", 100)]);
+          yield* TestHost.settle;
+
+          const transfer = directFailTransport.transfers[0];
+          if (transfer?.kind !== "multipart") {
+            throw new Error("Expected multipart transfer");
+          }
+          transfer.fail(
+            new InternalServerError({
+              status: 500,
+              code: "INTERNAL_SERVER_ERROR",
+              message: "API 500",
+              requestId: "req-500",
+            }),
+          );
+          yield* TestHost.settle;
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeAppTestLayer({
+              url: "/files",
+              auth: "user",
+              uploadTransport: directFailTransport,
+              errorReporter: directReporter,
+              httpRoutes: {
+                "GET /api/v1/files": () =>
+                  jsonResponse({ data: [], meta: { nextCursor: null, hasMore: false } }),
+              },
+            }),
+          ),
+        );
+        expect(directReporter.reports()).toHaveLength(1);
+      }),
   );
 });

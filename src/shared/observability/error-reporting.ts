@@ -251,11 +251,59 @@ export function consoleErrorReporterLayer(
             ? toTelemetryUserAttributes(maybeTelemetry.value.getUserSync())
             : {};
           const logAnnotations = fiber.getRef(References.CurrentLogAnnotations);
-          logError(`[ErrorReporter:${severity}]`, error.message, {
-            ...logAnnotations,
-            ...attributes,
+          logError(
+            `[ErrorReporter:${severity}]`,
+            error.message,
+            redactPii({
+              ...logAnnotations,
+              ...attributes,
+              ...userAttrs,
+            }),
+          );
+        });
+      }),
+    ],
+    { mergeWithExisting: options.mergeWithExisting ?? true },
+  );
+}
+
+export interface ServerErrorReporterOptions {
+  readonly mergeWithExisting?: boolean | undefined;
+  readonly onError?: ((line: string) => void) | undefined;
+}
+
+/**
+ * Production server structured JSON `ErrorReporter` Layer (`ADR-0006`).
+ * Emits single-line PII-redacted JSON defect records directly to `console.error`
+ * (avoiding any recursive loop with `effectUiCrashLoggerLayer`) so SSR `500`
+ * `rendered.failures` and `503` auth outages are always observable in production.
+ */
+export function serverErrorReporterLayer(
+  options: ServerErrorReporterOptions = {},
+): Layer.Layer<never> {
+  return ErrorReporter.layer(
+    [
+      Effect.gen(function* () {
+        const maybeTelemetry = yield* Effect.serviceOption(SessionTelemetry);
+        const writeLine = options.onError ?? ((line: string) => console.error(line));
+
+        return ErrorReporter.make(({ error, severity, attributes, fiber, timestamp }) => {
+          const userAttrs = Option.isSome(maybeTelemetry)
+            ? toTelemetryUserAttributes(maybeTelemetry.value.getUserSync())
+            : {};
+          const logAnnotations = fiber.getRef(References.CurrentLogAnnotations);
+          const payload = redactPii({
+            timestamp: new Date(Number(timestamp / 1_000_000n)).toISOString(),
+            level: "ERROR",
+            event: "error_report",
+            severity,
+            errorName: error.name,
+            message: error.message,
+            annotations: logAnnotations,
+            attributes,
             ...userAttrs,
           });
+          writeLine(JSON.stringify(payload));
         });
       }),
     ],

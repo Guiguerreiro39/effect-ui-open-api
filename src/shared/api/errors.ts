@@ -51,16 +51,6 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("NotFound
   override readonly [ErrorReporter.ignore] = true;
 }
 
-export class RequestTimeoutError extends Schema.TaggedError<RequestTimeoutError>()(
-  "RequestTimeoutError",
-  {
-    ...baseApiErrorFields,
-    status: Schema.Literal(408),
-  },
-) {
-  override readonly [ErrorReporter.ignore] = true;
-}
-
 export class ConflictError extends Schema.TaggedError<ConflictError>()("ConflictError", {
   ...baseApiErrorFields,
   status: Schema.Literal(409),
@@ -78,6 +68,16 @@ export class PayloadTooLargeError extends Schema.TaggedError<PayloadTooLargeErro
   override readonly [ErrorReporter.ignore] = true;
 }
 
+export class UnsupportedMediaTypeError extends Schema.TaggedError<UnsupportedMediaTypeError>()(
+  "UnsupportedMediaTypeError",
+  {
+    ...baseApiErrorFields,
+    status: Schema.Literal(415),
+  },
+) {
+  override readonly [ErrorReporter.ignore] = true;
+}
+
 export class ValidationError extends Schema.TaggedError<ValidationError>()("ValidationError", {
   ...baseApiErrorFields,
   status: Schema.Literal(422),
@@ -86,7 +86,7 @@ export class ValidationError extends Schema.TaggedError<ValidationError>()("Vali
   override readonly [ErrorReporter.ignore] = true;
 }
 
-export class RateLimitError extends Schema.TaggedError<RateLimitError>()("RateLimitError", {
+export class RateLimitedError extends Schema.TaggedError<RateLimitedError>()("RateLimitedError", {
   ...baseApiErrorFields,
   status: Schema.Literal(429),
 }) {
@@ -213,17 +213,17 @@ export type HttpApiError =
   | UnauthorizedError
   | ForbiddenError
   | NotFoundError
-  | RequestTimeoutError
   | ConflictError
   | PayloadTooLargeError
+  | UnsupportedMediaTypeError
   | ValidationError
-  | RateLimitError
+  | RateLimitedError
   | InternalServerError
   | ServiceUnavailableError;
 
 export type AnyApiError = HttpApiError | SchemaDecodeError | UnknownError;
 
-export type ApiErrorStatus = 400 | 401 | 403 | 404 | 408 | 409 | 413 | 422 | 429 | 500 | 503;
+export type ApiErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 503;
 
 export type OpenApiTagToDomainError<Tag extends string> = Tag extends `${string}400`
   ? BadRequestError
@@ -233,26 +233,35 @@ export type OpenApiTagToDomainError<Tag extends string> = Tag extends `${string}
       ? ForbiddenError
       : Tag extends `${string}404`
         ? NotFoundError
-        : Tag extends `${string}408`
-          ? RequestTimeoutError
-          : Tag extends `${string}409`
-            ? ConflictError
-            : Tag extends `${string}413`
-              ? PayloadTooLargeError
+        : Tag extends `${string}409`
+          ? ConflictError
+          : Tag extends `${string}413`
+            ? PayloadTooLargeError
+            : Tag extends `${string}415`
+              ? UnsupportedMediaTypeError
               : Tag extends `${string}422`
                 ? ValidationError
                 : Tag extends `${string}429`
-                  ? RateLimitError
+                  ? RateLimitedError
                   : Tag extends `${string}500`
                     ? InternalServerError
                     : Tag extends `${string}503`
                       ? ServiceUnavailableError
                       : UnknownError;
 
+export type InfrastructureApiError =
+  | RateLimitedError
+  | InternalServerError
+  | ServiceUnavailableError
+  | SchemaDecodeError
+  | UnknownError;
+
 /**
  * Type-preserving error union mapper for `@effect/openapi-generator` operations.
- * Keeps per-endpoint error unions narrow so `Effect.catchTags` / `Match.valueTags`
- * retain compile-time exhaustiveness.
+ * Keeps per-endpoint error unions narrow while remaining runtime-sound with respect
+ * to infrastructure statuses (`429`, `500`, `503`), decode failures, and unexpected
+ * undeclared HTTP status codes (`UnknownError`) so `Effect.catchTags` / `Match.valueTags`
+ * retain compile-time AND runtime exhaustiveness.
  */
 export type MapOpenApiError<E> =
   E extends HonoOpenApiClientError<infer Tag, unknown>
@@ -260,7 +269,7 @@ export type MapOpenApiError<E> =
     : E extends Schema.SchemaError
       ? SchemaDecodeError
       : E extends HttpClientError.HttpClientError
-        ? InternalServerError | SchemaDecodeError | UnknownError
+        ? InfrastructureApiError
         : E extends AnyApiError
           ? E
           : UnknownError;
@@ -270,9 +279,9 @@ const DEFAULT_CODES: Readonly<Record<number, string>> = {
   401: "UNAUTHORIZED",
   403: "FORBIDDEN",
   404: "NOT_FOUND",
-  408: "REQUEST_TIMEOUT",
   409: "CONFLICT",
   413: "PAYLOAD_TOO_LARGE",
+  415: "UNSUPPORTED_MEDIA_TYPE",
   422: "VALIDATION_ERROR",
   429: "RATE_LIMIT_EXCEEDED",
   500: "INTERNAL_SERVER_ERROR",
@@ -284,9 +293,9 @@ const DEFAULT_MESSAGES: Readonly<Record<number, string>> = {
   401: "Unauthorized",
   403: "Forbidden",
   404: "Not found",
-  408: "Request timeout",
   409: "Conflict",
   413: "Payload too large",
+  415: "Unsupported media type",
   422: "Validation failed",
   429: "Too many requests",
   500: "Internal server error",
@@ -409,13 +418,19 @@ export function normalizeStatusError(
       return new ForbiddenError({ status: 403, code, message, requestId, ...optionalDetails });
     case 404:
       return new NotFoundError({ status: 404, code, message, requestId, ...optionalDetails });
-    case 408:
-      return new RequestTimeoutError({ status: 408, code, message, requestId, ...optionalDetails });
     case 409:
       return new ConflictError({ status: 409, code, message, requestId, ...optionalDetails });
     case 413:
       return new PayloadTooLargeError({
         status: 413,
+        code,
+        message,
+        requestId,
+        ...optionalDetails,
+      });
+    case 415:
+      return new UnsupportedMediaTypeError({
+        status: 415,
         code,
         message,
         requestId,
@@ -433,7 +448,7 @@ export function normalizeStatusError(
       });
     }
     case 429:
-      return new RateLimitError({ status: 429, code, message, requestId, ...optionalDetails });
+      return new RateLimitedError({ status: 429, code, message, requestId, ...optionalDetails });
     case 500:
       return new InternalServerError({ status: 500, code, message, requestId, ...optionalDetails });
     case 503:
@@ -517,16 +532,44 @@ function isAnyApiError(error: unknown): error is AnyApiError {
     error instanceof UnauthorizedError ||
     error instanceof ForbiddenError ||
     error instanceof NotFoundError ||
-    error instanceof RequestTimeoutError ||
     error instanceof ConflictError ||
     error instanceof PayloadTooLargeError ||
+    error instanceof UnsupportedMediaTypeError ||
     error instanceof ValidationError ||
-    error instanceof RateLimitError ||
+    error instanceof RateLimitedError ||
     error instanceof InternalServerError ||
     error instanceof ServiceUnavailableError ||
     error instanceof SchemaDecodeError ||
     error instanceof UnknownError
   );
+}
+
+export function isInfrastructureApiError(error: AnyApiError): error is InfrastructureApiError {
+  return (
+    error._tag === "RateLimitedError" ||
+    error._tag === "InternalServerError" ||
+    error._tag === "ServiceUnavailableError" ||
+    error._tag === "SchemaDecodeError" ||
+    error._tag === "UnknownError"
+  );
+}
+
+/**
+ * Clamps an undeclared HTTP status error (which arrived via `HttpClientError.StatusCodeError`
+ * rather than a declared `HonoOpenApiClientError`) into `InfrastructureApiError` so
+ * `MapOpenApiError<E>` remains strictly sound for exhaustive `Match.valueTags` / `Effect.catchTags`.
+ */
+export function clampUndeclaredStatusError(error: AnyApiError): InfrastructureApiError {
+  if (isInfrastructureApiError(error)) {
+    return error;
+  }
+  return new UnknownError({
+    status: error.status,
+    code: error.code,
+    message: error.message,
+    requestId: error.requestId,
+    cause: error,
+  });
 }
 
 /**

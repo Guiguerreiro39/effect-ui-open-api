@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import * as Html from "@effect/ui/html/Html";
+import * as HtmlHead from "@effect/ui/html/HtmlHead";
 import * as HtmlServer from "@effect/ui/html/HtmlServer";
 import * as MessageLog from "@effect/ui/MessageLog";
 import * as Router from "@effect/ui/Router";
@@ -29,7 +32,6 @@ const TEST_HTML_TEMPLATE = `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="color-scheme" content="light dark" />
   </head>
   <body>
     <div id="app"><!--app-html--></div>
@@ -374,6 +376,44 @@ describe("makeAppServerRouter (SSR pre-render auth guards & status contracts)", 
         }
 
         expect(observedFlags).toEqual([false, true]);
+      }),
+  );
+
+  it.live(
+    "renders root index.html via HtmlServer.document with exactly one route <title>, one <meta name='color-scheme'>, and zero unmarked head duplicates",
+    () =>
+      Effect.gen(function* () {
+        const realIndexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+        const fakeHttp = makeTestHttpClient({
+          "GET /api/auth/get-session": () => jsonResponse(null),
+        });
+        const routerLayer = makeAppServerRouter({
+          renderDocument: (rendered) => HtmlServer.document(realIndexHtml, rendered),
+        }).pipe(
+          Layer.provide(ServerConfig.layerFromRecord({})),
+          Layer.provide(fakeHttp.httpClientLayer),
+        );
+        const { handler, dispose } = HttpRouter.toWebHandler(routerLayer);
+
+        try {
+          const res = yield* Effect.promise(() =>
+            handler(new Request("http://localhost:3000/login")),
+          );
+          expect(res.status).toBe(200);
+          const html = yield* Effect.promise(() => res.text());
+
+          const titleMatches = html.match(/<title\b[^>]*>[\s\S]*?<\/title>/gi) ?? [];
+          expect(titleMatches).toHaveLength(1);
+          expect(titleMatches[0]).toContain("Sign In · Effect UI Studio");
+          expect(titleMatches[0]).toContain(HtmlHead.marker);
+
+          const colorSchemeMatches = html.match(/<meta\b[^>]*name="color-scheme"[^>]*>/gi) ?? [];
+          expect(colorSchemeMatches).toHaveLength(1);
+          expect(colorSchemeMatches[0]).toContain('content="light dark"');
+          expect(colorSchemeMatches[0]).toContain(HtmlHead.marker);
+        } finally {
+          yield* Effect.promise(() => dispose());
+        }
       }),
   );
 });

@@ -148,7 +148,7 @@ export function isRetryableSseError(error: unknown): boolean {
     return false;
   }
   switch (error._tag) {
-    case "RateLimitError":
+    case "RateLimitedError":
     case "ServiceUnavailableError":
       return true;
     case "UnknownError": {

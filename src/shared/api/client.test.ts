@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Match from "effect/Match";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { ApiClient } from "#shared/api/client";
@@ -9,6 +10,7 @@ import {
   ForbiddenError,
   type InternalServerError,
   isInvalidCursorError,
+  type RateLimitedError,
   SchemaDecodeError,
   ServiceUnavailableError,
   UnauthorizedError,
@@ -18,7 +20,14 @@ import {
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
 import { ClientConfig } from "#shared/config/client";
-import { binaryResponse, emptyResponse, jsonResponse, makeTestHttpClient } from "#test/fakes/http";
+import {
+  binaryResponse,
+  emptyResponse,
+  jsonResponse,
+  makeTestHttpClient,
+  transportError,
+} from "#test/fakes/http";
+import { makeTestErrorReporter } from "#test/fakes/observability";
 
 function makeClientTestLayer(
   routes: Parameters<typeof makeTestHttpClient>[0],
@@ -204,19 +213,126 @@ describe("shared/api/client", () => {
     type ListTasksError = Effect.Error<ReturnType<Api["listTasks"]>>;
 
     expectTypeOf<GetMeError>().toEqualTypeOf<
-      UnauthorizedError | ForbiddenError | InternalServerError | SchemaDecodeError | UnknownError
+      | UnauthorizedError
+      | ForbiddenError
+      | RateLimitedError
+      | InternalServerError
+      | ServiceUnavailableError
+      | SchemaDecodeError
+      | UnknownError
     >();
     expectTypeOf<GetReadyError>().toEqualTypeOf<
-      ServiceUnavailableError | InternalServerError | SchemaDecodeError | UnknownError
+      | RateLimitedError
+      | InternalServerError
+      | ServiceUnavailableError
+      | SchemaDecodeError
+      | UnknownError
     >();
     expectTypeOf<ListTasksError>().toEqualTypeOf<
       | BadRequestError
       | UnauthorizedError
       | ForbiddenError
       | ValidationError
+      | RateLimitedError
       | InternalServerError
+      | ServiceUnavailableError
       | SchemaDecodeError
       | UnknownError
     >();
   });
+
+  it.effect(
+    "handles runtime 503, 429, and undeclared HTTP statuses soundly in exhaustive Match.valueTags",
+    () =>
+      Effect.gen(function* () {
+        let callCount = 0;
+        const { layer } = makeClientTestLayer({
+          "GET /api/v1/tasks": () => {
+            callCount += 1;
+            if (callCount === 1) {
+              return jsonResponse(
+                { error: { code: "SERVICE_UNAVAILABLE", message: "DB down", requestId: "r-503" } },
+                { status: 503 },
+              );
+            }
+            if (callCount === 2) {
+              return jsonResponse(
+                {
+                  error: { code: "RATE_LIMIT_EXCEEDED", message: "Slow down", requestId: "r-429" },
+                },
+                { status: 429 },
+              );
+            }
+            return jsonResponse(
+              { error: { code: "NOT_FOUND", message: "Proxy 404", requestId: "r-404" } },
+              { status: 404 },
+            );
+          },
+        });
+
+        const runAndMatch = Effect.gen(function* () {
+          const api = yield* ApiClient;
+          return yield* api.listTasks().pipe(
+            Effect.catch((err) =>
+              Effect.sync(() =>
+                Match.valueTags(err, {
+                  BadRequestError: () => "400",
+                  UnauthorizedError: () => "401",
+                  ForbiddenError: () => "403",
+                  ValidationError: () => "422",
+                  RateLimitedError: () => "429",
+                  InternalServerError: () => "500",
+                  ServiceUnavailableError: () => "503",
+                  SchemaDecodeError: () => "decode",
+                  UnknownError: (e) => `unknown:${e.status ?? "net"}`,
+                }),
+              ),
+            ),
+          );
+        });
+
+        const results = yield* Effect.all([runAndMatch, runAndMatch, runAndMatch]).pipe(
+          Effect.provide(layer),
+        );
+        expect(results).toEqual(["503", "429", "unknown:404"]);
+      }),
+  );
+
+  it.effect(
+    "reports 5xx, transport, and decode defects to ErrorReporter while ignoring expected 4xx",
+    () =>
+      Effect.gen(function* () {
+        const reporter = makeTestErrorReporter({ mergeWithExisting: false });
+        let meCalls = 0;
+        const { layer } = makeClientTestLayer({
+          "GET /api/v1/tasks": () =>
+            jsonResponse(
+              { error: { code: "INTERNAL_SERVER_ERROR", message: "DB crash", requestId: "r-500" } },
+              { status: 500 },
+            ),
+          "GET /api/v1/files": ({ request }) => transportError(request, "socket hang up"),
+          "GET /api/v1/me": () => {
+            meCalls += 1;
+            if (meCalls === 1) {
+              return jsonResponse({ invalidShape: true }, { status: 200 });
+            }
+            return jsonResponse(
+              { error: { code: "FORBIDDEN", message: "Denied", requestId: "r-403" } },
+              { status: 403 },
+            );
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const api = yield* ApiClient;
+          yield* Effect.flip(api.listTasks());
+          yield* Effect.flip(api.listFiles());
+          yield* Effect.flip(api.getMe());
+          yield* Effect.flip(api.getMe());
+        }).pipe(Effect.provide(Layer.mergeAll(layer, reporter.layer)));
+
+        // 500 + transport + SchemaDecodeError = 3 reported defects; 403 ignored!
+        expect(reporter.reports()).toHaveLength(3);
+      }),
+  );
 });

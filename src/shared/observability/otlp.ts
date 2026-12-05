@@ -10,7 +10,11 @@ import * as OtlpExporter from "effect/observability/OtlpExporter";
 import * as References from "effect/References";
 import { ClientConfig } from "#shared/config/client";
 import { ServerConfig } from "#shared/config/server";
-import { effectUiCrashLoggerLayer } from "#shared/observability/error-reporting";
+import {
+  consoleErrorReporterLayer,
+  effectUiCrashLoggerLayer,
+  serverErrorReporterLayer,
+} from "#shared/observability/error-reporting";
 
 export const BROWSER_OTLP_BASE_URL = "/otlp";
 export const BROWSER_OTLP_MAX_BATCH_SIZE = 64;
@@ -72,12 +76,30 @@ export function makeServerLoggerLayer(
       const baseLogger = options.isProduction
         ? Logger.layer([Logger.consoleJson])
         : Logger.layer([Logger.consolePretty()]);
-      return Layer.mergeAll(
+      const baseAndLevel = Layer.mergeAll(
         baseLogger,
         Layer.succeed(References.MinimumLogLevel, config.logLevel),
-      ).pipe(Layer.provideMerge(effectUiCrashLoggerLayer));
+      );
+      return effectUiCrashLoggerLayer.pipe(Layer.provideMerge(baseAndLevel));
     }),
   );
+}
+
+/**
+ * Composed server observability Layer (`ADR-0006`) chaining:
+ * 1. `makeServerLoggerLayer` (`consoleJson`/`consolePretty` + `MinimumLogLevel` + `effectUiCrashLoggerLayer`)
+ * 2. `makeServerOtlpLayer` via `Layer.provideMerge` (preserving console + crash bridge loggers)
+ * 3. Production `serverErrorReporterLayer` or dev `consoleErrorReporterLayer` via `Layer.provideMerge`
+ */
+export function makeServerObservabilityLayer(
+  options: ServerLoggerOptions,
+): Layer.Layer<OtlpExporter.Flusher, never, ServerConfig | HttpClient.HttpClient> {
+  const loggerLayer = makeServerLoggerLayer(options);
+  const withOtlp = makeServerOtlpLayer.pipe(Layer.provideMerge(loggerLayer));
+  const reporterLayer = options.isProduction
+    ? serverErrorReporterLayer({ mergeWithExisting: true })
+    : consoleErrorReporterLayer({ mergeWithExisting: true });
+  return reporterLayer.pipe(Layer.provideMerge(withOtlp));
 }
 
 /**

@@ -107,20 +107,95 @@ function toHttpMethod(method: string): HttpMethod.HttpMethod {
   return SUPPORTED_METHODS.has(upper) ? upper : "GET";
 }
 
+function hasPathTraversalSegment(rawPath: string): boolean {
+  const pathnameOnly = rawPath.split("?")[0]?.split("#")[0] ?? rawPath;
+  if (pathnameOnly.includes("\\")) {
+    return true;
+  }
+  const rawSegments = pathnameOnly.split("/");
+  for (const segment of rawSegments) {
+    if (segment === "." || segment === "..") {
+      return true;
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return true;
+    }
+    if (decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAllowedProxyPathname(pathname: string, basePrefix: string): boolean {
+  const apiPrefix = `${basePrefix}/api`;
+  const storagePrefix = `${basePrefix}/_storage`;
+  return (
+    pathname === apiPrefix ||
+    pathname.startsWith(`${apiPrefix}/`) ||
+    pathname === storagePrefix ||
+    pathname.startsWith(`${storagePrefix}/`)
+  );
+}
+
+function resolveValidatedTargetUrl(requestUrl: string, upstreamBaseUrl: URL): URL | undefined {
+  if (!requestUrl.startsWith("/") || hasPathTraversalSegment(requestUrl)) {
+    return undefined;
+  }
+
+  const basePrefix = upstreamBaseUrl.pathname.replace(/\/+$/, "");
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(`${upstreamBaseUrl.origin}${basePrefix}${requestUrl}`);
+  } catch {
+    return undefined;
+  }
+
+  if (targetUrl.origin !== upstreamBaseUrl.origin) {
+    return undefined;
+  }
+
+  if (!isAllowedProxyPathname(targetUrl.pathname, basePrefix)) {
+    return undefined;
+  }
+
+  return targetUrl;
+}
+
 function proxyRequest(
   request: HttpServerRequest.HttpServerRequest,
-  upstreamBaseUrl: string,
+  upstreamBaseUrl: URL,
   proxyClient: HttpClient.HttpClient.With<HttpClientError.HttpClientError, Scope.Scope>,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope> {
   return Effect.gen(function* () {
     const requestId = resolveRequestId(request);
-    const targetUrlString = `${upstreamBaseUrl}${request.url}`;
-    const targetUrl = new URL(targetUrlString);
+    const targetUrl = resolveValidatedTargetUrl(request.url, upstreamBaseUrl);
+    if (targetUrl === undefined) {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          error: {
+            code: "BAD_REQUEST",
+            message: "Invalid proxy request path",
+            requestId,
+          },
+        },
+        {
+          status: 400,
+          headers: {
+            "cache-control": "no-store",
+            "x-request-id": requestId,
+          },
+        },
+      );
+    }
 
     const requestHeaders = buildUpstreamRequestHeaders(request.headers, targetUrl.host, requestId);
 
     let upstreamRequest = HttpClientRequest.make(toHttpMethod(request.method))(
-      targetUrlString,
+      targetUrl.toString(),
     ).pipe(HttpClientRequest.setHeaders(requestHeaders));
 
     if (shouldStreamRequestBody(request)) {
@@ -197,9 +272,10 @@ export function makeReverseProxyRoutes(): Layer.Layer<
         applyApiHttpClientMiddleware(baseClient, { baseUrl: "" }),
       );
 
+      const upstreamBaseUrl = new URL(config.apiInternalUrl);
       const routeLayers = PROXY_PATHS.map((path) =>
         HttpRouter.add("*", path, (request) =>
-          proxyRequest(request, config.apiInternalUrl, tracedClient),
+          proxyRequest(request, upstreamBaseUrl, tracedClient),
         ),
       );
 

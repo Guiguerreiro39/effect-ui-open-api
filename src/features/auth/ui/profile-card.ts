@@ -158,12 +158,13 @@ export const ProfileCardNoDeps = Html.component({
     StartedEdit: ($) => {
       const fallbackUser = $.reads.session.user;
       const currentName = $.model.profile?.name ?? fallbackUser?.name ?? "";
-      const currentImage = $.model.profile?.image ?? fallbackUser?.image ?? "";
+      const currentImage =
+        $.model.profile !== null ? ($.model.profile.image ?? "") : (fallbackUser?.image ?? "");
       return $.evolve({
         editing: true,
         form: ProfileValidation.init({
           name: currentName,
-          image: currentImage ?? "",
+          image: currentImage,
         }),
         formError: Option.none(),
       });

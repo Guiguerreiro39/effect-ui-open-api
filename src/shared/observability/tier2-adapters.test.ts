@@ -1,9 +1,12 @@
+import * as Query from "@effect/ui/Query";
 import * as Router from "@effect/ui/Router";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as ErrorReporter from "effect/ErrorReporter";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as OtlpExporter from "effect/observability/OtlpExporter";
 import { BadRequestError, InternalServerError } from "#shared/api/errors";
 import { ClientConfig } from "#shared/config/client";
 import {
@@ -11,7 +14,12 @@ import {
   type DatadogRumSdk,
   makeDatadogBrowserLayer,
 } from "#shared/observability/datadog-adapter";
-import { logExpectedDomainError } from "#shared/observability/error-reporting";
+import {
+  effectUiCrashLoggerLayer,
+  logExpectedDomainError,
+  queryProblemsLoggerLayer,
+} from "#shared/observability/error-reporting";
+import { makeBrowserOtlpLayer } from "#shared/observability/otlp";
 import {
   makeSentryBrowserLayer,
   type SentryBrowserSdk,
@@ -289,6 +297,132 @@ describe("shared/observability Tier-2 browser adapters (Sentry & Datadog)", () =
         expect(rumViews).toContain("/showcase");
         expect(rumViews).toContain("/tasks");
       }).pipe(Effect.scoped, Effect.provide(fullLayer));
+    },
+  );
+
+  it.effect(
+    "composing BOTH Sentry and Datadog via Layer.provideMerge over Tier 1 + queryProblemsLoggerLayer delivers defects, crash logs, and Query.Problems to ALL sinks",
+    () => {
+      const sentryExceptions: Array<unknown> = [];
+      const sentryBreadcrumbs: Array<Record<string, unknown>> = [];
+      const ddRumErrors: Array<unknown> = [];
+      const ddLogsWarns: Array<string> = [];
+      const otlpUrls: Array<string> = [];
+
+      const fakeFetch: typeof globalThis.fetch = async (input) => {
+        otlpUrls.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return new Response(null, { status: 200 });
+      };
+
+      const fakeSentry: SentryBrowserSdk = {
+        init: () => undefined,
+        browserTracingIntegration: () => ({}),
+        replayIntegration: () => ({}),
+        captureException: (err) => {
+          sentryExceptions.push(err);
+        },
+        addBreadcrumb: (b) => {
+          sentryBreadcrumbs.push(b);
+        },
+        setUser: () => undefined,
+        setTag: () => undefined,
+      };
+
+      const fakeRum: DatadogRumSdk = {
+        init: () => undefined,
+        addError: (err) => {
+          ddRumErrors.push(err);
+        },
+        addAction: () => undefined,
+        startView: () => undefined,
+        setUser: () => undefined,
+        clearUser: () => undefined,
+      };
+
+      const fakeLogs: DatadogLogsSdk = {
+        init: () => undefined,
+        logger: {
+          warn: (msg) => {
+            ddLogsWarns.push(msg);
+          },
+          error: () => undefined,
+        },
+        setUser: () => undefined,
+        clearUser: () => undefined,
+      };
+
+      const clientConfigLayer = ClientConfig.layerFromRecord({
+        VITE_OTLP_ENABLED: "true",
+        VITE_SENTRY_DSN: "https://public@sentry.example.com/1",
+        VITE_DD_APPLICATION_ID: "dd-app-both",
+        VITE_DD_CLIENT_TOKEN: "pub_dd_both",
+      }).pipe(Layer.orDie);
+      const sessionTelemetry = makeTestSessionTelemetry();
+      const routerLayer = Router.memory({ routes: AppRoute, url: "/showcase" });
+
+      const tier1Layer = effectUiCrashLoggerLayer.pipe(
+        Layer.provideMerge(
+          makeBrowserOtlpLayer({ baseUrl: "http://localhost:3000/otlp" }).pipe(
+            Layer.provide(clientConfigLayer),
+          ),
+        ),
+        Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fakeFetch)),
+      );
+
+      const baseLayer = Layer.mergeAll(
+        clientConfigLayer,
+        sessionTelemetry.layer,
+        routerLayer,
+        tier1Layer,
+      );
+
+      const tier2BothLayer = makeDatadogBrowserLayer({ rum: fakeRum, logs: fakeLogs }).pipe(
+        Layer.provideMerge(makeSentryBrowserLayer({ sdk: fakeSentry })),
+      );
+
+      const fullCompositionRoot = queryProblemsLoggerLayer.pipe(
+        Layer.provideMerge(tier2BothLayer),
+        Layer.provideMerge(baseLayer),
+      );
+
+      return Effect.gen(function* () {
+        const reporters = yield* Effect.withFiber((f) =>
+          Effect.succeed(f.getRef(ErrorReporter.CurrentErrorReporters)),
+        );
+        expect(reporters.size).toBeGreaterThanOrEqual(2);
+
+        // 1. Direct 500 defect reaches BOTH Sentry and Datadog
+        yield* ErrorReporter.report(
+          Cause.fail(
+            new InternalServerError({
+              status: 500,
+              code: "INTERNAL_SERVER_ERROR",
+              message: "Dual sink defect",
+              requestId: "req-dual-500",
+            }),
+          ),
+        );
+        expect(sentryExceptions).toHaveLength(1);
+        expect(ddRumErrors).toHaveLength(1);
+
+        // 2. Query.Problems warning flows into OTLP AND Sentry breadcrumbs AND Datadog logs
+        const problemsSink = yield* Query.Problems;
+        problemsSink({
+          _tag: "UncoveredWrite",
+          message: "Dual sink query problem",
+        });
+
+        const flusher = yield* OtlpExporter.Flusher;
+        yield* flusher.flush;
+
+        expect(
+          sentryBreadcrumbs.some((b) => String(b.message).includes("Dual sink query problem")),
+        ).toBe(true);
+        expect(ddLogsWarns.some((m) => m.includes("Dual sink query problem"))).toBe(true);
+        expect(otlpUrls.some((url) => url.endsWith("/otlp/v1/logs"))).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(fullCompositionRoot));
     },
   );
 });

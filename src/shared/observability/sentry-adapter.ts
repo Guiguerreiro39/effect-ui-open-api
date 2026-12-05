@@ -176,10 +176,9 @@ export function makeSentryBrowserLayer(
         }),
       );
 
-      return Layer.mergeAll(
-        ErrorReporter.layer([sentryErrorReporter], { mergeWithExisting: true }),
-        Logger.layer([sentryBreadcrumbLogger], { mergeWithExisting: true }),
-        subscriptionsLayer,
+      return subscriptionsLayer.pipe(
+        Layer.provideMerge(Logger.layer([sentryBreadcrumbLogger], { mergeWithExisting: true })),
+        Layer.provideMerge(ErrorReporter.layer([sentryErrorReporter], { mergeWithExisting: true })),
       );
     }),
   );

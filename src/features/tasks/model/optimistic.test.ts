@@ -289,5 +289,22 @@ describe("pure TEA optimistic ledger & SSE reconciler (ADR-0004)", () => {
     expect(reset.pendingMutations).toEqual([]);
     expect(reset.settledInBatch).toEqual([]);
     expect(Option.isNone(reset.bufferedSnapshot)).toBe(true);
+
+    // Stale settlements from a prior params epoch must be no-ops and NEVER emit commitPage
+    const staleToggle = settleToggleSuccess(reset, "m1", makeTask({ id: "t1", done: true }));
+    expect(staleToggle.drained).toBe(false);
+    expect(Option.isNone(staleToggle.commitPage)).toBe(true);
+
+    const staleToggleFail = settleToggleFailure(reset, "m1");
+    expect(staleToggleFail.drained).toBe(false);
+    expect(Option.isNone(staleToggleFail.commitPage)).toBe(true);
+
+    const staleCreate = settleCreateSuccess(reset, "optimistic-old", makeTask({ id: "t-new" }));
+    expect(staleCreate.drained).toBe(false);
+    expect(Option.isNone(staleCreate.commitPage)).toBe(true);
+
+    const staleDelete = settleDeleteSuccess(reset, "del-old");
+    expect(staleDelete.drained).toBe(false);
+    expect(Option.isNone(staleDelete.commitPage)).toBe(true);
   });
 });

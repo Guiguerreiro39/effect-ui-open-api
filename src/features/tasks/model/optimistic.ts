@@ -450,6 +450,16 @@ function finalizeSettlement(
   };
 }
 
+function noopSettlement(ledger: OptimisticLedger): LedgerMutationSettlement {
+  return {
+    ledger,
+    commitPage: Option.none(),
+    drained: false,
+    hadBufferedSnapshot: false,
+    hadSucceededInBatch: false,
+  };
+}
+
 export function settleCreateSuccess(
   ledger: OptimisticLedger,
   tempId: string,
@@ -459,21 +469,21 @@ export function settleCreateSuccess(
     (m): m is Extract<PendingMutation, { readonly _tag: "Create" }> =>
       m._tag === "Create" && m.tempId === tempId,
   );
+  if (matched === undefined) {
+    return noopSettlement(ledger);
+  }
   const nextPending = ledger.pendingMutations.filter(
     (m) => !(m._tag === "Create" && m.tempId === tempId),
   );
-  const nextSettled: ReadonlyArray<SettledMutation> =
-    matched !== undefined
-      ? [
-          ...ledger.settledInBatch,
-          {
-            _tag: "Created",
-            tempId,
-            task: createdTask,
-            shouldPrepend: matched.shouldPrepend,
-          },
-        ]
-      : ledger.settledInBatch;
+  const nextSettled: ReadonlyArray<SettledMutation> = [
+    ...ledger.settledInBatch,
+    {
+      _tag: "Created",
+      tempId,
+      task: createdTask,
+      shouldPrepend: matched.shouldPrepend,
+    },
+  ];
 
   return finalizeSettlement(ledger, nextPending, nextSettled);
 }
@@ -482,6 +492,10 @@ export function settleCreateFailure(
   ledger: OptimisticLedger,
   tempId: string,
 ): LedgerMutationSettlement {
+  const existed = ledger.pendingMutations.some((m) => m._tag === "Create" && m.tempId === tempId);
+  if (!existed) {
+    return noopSettlement(ledger);
+  }
   const nextPending = ledger.pendingMutations.filter(
     (m) => !(m._tag === "Create" && m.tempId === tempId),
   );
@@ -496,12 +510,16 @@ export function settleToggleSuccess(
   const existed = ledger.pendingMutations.some(
     (m) => m._tag === "Toggle" && m.mutationId === mutationId,
   );
+  if (!existed) {
+    return noopSettlement(ledger);
+  }
   const nextPending = ledger.pendingMutations.filter(
     (m) => !(m._tag === "Toggle" && m.mutationId === mutationId),
   );
-  const nextSettled: ReadonlyArray<SettledMutation> = existed
-    ? [...ledger.settledInBatch, { _tag: "Toggled", task: updatedTask }]
-    : ledger.settledInBatch;
+  const nextSettled: ReadonlyArray<SettledMutation> = [
+    ...ledger.settledInBatch,
+    { _tag: "Toggled", task: updatedTask },
+  ];
 
   return finalizeSettlement(ledger, nextPending, nextSettled);
 }
@@ -510,6 +528,12 @@ export function settleToggleFailure(
   ledger: OptimisticLedger,
   mutationId: string,
 ): LedgerMutationSettlement {
+  const existed = ledger.pendingMutations.some(
+    (m) => m._tag === "Toggle" && m.mutationId === mutationId,
+  );
+  if (!existed) {
+    return noopSettlement(ledger);
+  }
   const nextPending = ledger.pendingMutations.filter(
     (m) => !(m._tag === "Toggle" && m.mutationId === mutationId),
   );
@@ -524,13 +548,16 @@ export function settleDeleteSuccess(
     (m): m is Extract<PendingMutation, { readonly _tag: "Delete" }> =>
       m._tag === "Delete" && m.mutationId === mutationId,
   );
+  if (matched === undefined) {
+    return noopSettlement(ledger);
+  }
   const nextPending = ledger.pendingMutations.filter(
     (m) => !(m._tag === "Delete" && m.mutationId === mutationId),
   );
-  const nextSettled: ReadonlyArray<SettledMutation> =
-    matched !== undefined
-      ? [...ledger.settledInBatch, { _tag: "Deleted", taskId: matched.taskId }]
-      : ledger.settledInBatch;
+  const nextSettled: ReadonlyArray<SettledMutation> = [
+    ...ledger.settledInBatch,
+    { _tag: "Deleted", taskId: matched.taskId },
+  ];
 
   return finalizeSettlement(ledger, nextPending, nextSettled);
 }
@@ -539,6 +566,12 @@ export function settleDeleteFailure(
   ledger: OptimisticLedger,
   mutationId: string,
 ): LedgerMutationSettlement {
+  const existed = ledger.pendingMutations.some(
+    (m) => m._tag === "Delete" && m.mutationId === mutationId,
+  );
+  if (!existed) {
+    return noopSettlement(ledger);
+  }
   const nextPending = ledger.pendingMutations.filter(
     (m) => !(m._tag === "Delete" && m.mutationId === mutationId),
   );

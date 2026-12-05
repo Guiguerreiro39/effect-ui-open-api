@@ -20,6 +20,7 @@ import {
   type TestHttpRoutes,
   transportError,
 } from "#test/fakes/http";
+import { makeTestErrorReporter } from "#test/fakes/observability";
 
 function makeAuthTestLayer(routes: TestHttpRoutes) {
   const testHttp = makeTestHttpClient(routes);
@@ -244,6 +245,45 @@ describe("AuthClient (ADR-0003)", () => {
       }
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "reports 5xx, transport, and decode defects to ErrorReporter while ignoring expected 4xx",
+    () => {
+      const reporter = makeTestErrorReporter({ mergeWithExisting: false });
+      let sessionCalls = 0;
+      const { layer } = makeAuthTestLayer({
+        "GET /api/auth/get-session": ({ request }) => {
+          sessionCalls += 1;
+          if (sessionCalls === 1) {
+            return jsonResponse(
+              {
+                error: { code: "INTERNAL_SERVER_ERROR", message: "Auth DB down", requestId: "a1" },
+              },
+              { status: 500 },
+            );
+          }
+          if (sessionCalls === 2) {
+            return transportError(request, "ECONNREFUSED");
+          }
+          return jsonResponse({ unexpectedShape: true }, { status: 200 });
+        },
+        "POST /api/auth/sign-in/email": () =>
+          jsonResponse({ code: "INVALID_CREDENTIALS", message: "Bad password" }, { status: 401 }),
+      });
+
+      return Effect.gen(function* () {
+        const auth = yield* AuthClient;
+        yield* Effect.flip(auth.getSession());
+        yield* Effect.flip(auth.getSession());
+        yield* Effect.flip(auth.getSession());
+        yield* Effect.flip(
+          auth.signInEmail({ email: "ada@example.com", password: Redacted.make("wrong") }),
+        );
+        // 500 + transport + SchemaDecodeError = 3; 401 is ignored
+        expect(reporter.reports()).toHaveLength(3);
+      }).pipe(Effect.provide(Layer.mergeAll(layer, reporter.layer)));
+    },
+  );
 });
 
 describe("AuthSessionQuery & Query Tags", () => {

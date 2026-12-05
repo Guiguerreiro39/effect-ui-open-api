@@ -233,10 +233,10 @@ function renderSsrResponse(
  * and production Node (`server-runtime.ts` / `server.ts`), keeping zero Vite virtual imports here.
  */
 export function makeAppServerRouter(options: AppServerRouterOptions) {
-  const tracerDisabledLayer = Layer.succeed(
-    HttpMiddleware.TracerDisabledWhen,
-    (request) => request.url === "/health" || request.url.startsWith("/otlp"),
-  );
+  const tracerDisabledLayer = Layer.succeed(HttpMiddleware.TracerDisabledWhen, (request) => {
+    const pathname = request.url.split("?")[0] ?? request.url;
+    return pathname === "/health" || pathname === "/otlp" || pathname.startsWith("/otlp/");
+  });
 
   const healthRoute = HttpRouter.add("GET", "/health", () =>
     Effect.sync(() =>

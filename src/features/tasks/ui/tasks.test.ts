@@ -772,4 +772,104 @@ describe("Tasks Feature Slice end-to-end HtmlPlay flows", () => {
         );
       }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "mid-flight Page 1 toggle settling after Next Page never poisons Page 2 cache or dismisses Page 2 error banner",
+    () =>
+      Effect.gen(function* () {
+        const toggleGate = yield* Deferred.make<void>();
+        const page2Gate = yield* Deferred.make<void>();
+        const page1Task = makeTask({
+          id: "550e8400-e29b-41d4-a716-446655440001",
+          name: "Page 1 Task",
+        });
+
+        const sse1 = yield* makeTestSseStream({
+          initialFrames: [
+            {
+              event: "init",
+              data: {
+                data: [page1Task],
+                meta: { nextCursor: "cursor-2", hasMore: true },
+              },
+            },
+          ],
+        });
+        const sse2 = yield* makeTestSseStream();
+
+        const layer = makeAppTestLayer({
+          url: "/tasks",
+          auth: "user",
+          httpRoutes: [
+            {
+              label: "GET /api/v1/tasks",
+              match: (ctx) => ctx.method === "GET" && ctx.pathname === "/api/v1/tasks",
+              handle: (ctx) => {
+                if (ctx.searchParams.get("cursor") === "cursor-2") {
+                  return Deferred.await(page2Gate).pipe(
+                    Effect.as(
+                      jsonResponse(
+                        {
+                          error: {
+                            code: "INTERNAL_SERVER_ERROR",
+                            message: "Page 2 failed",
+                            requestId: "r-p2",
+                          },
+                        },
+                        { status: 500 },
+                      ),
+                    ),
+                  );
+                }
+                return jsonResponse({
+                  data: [page1Task],
+                  meta: { nextCursor: "cursor-2", hasMore: true },
+                });
+              },
+            },
+            {
+              label: "GET /api/v1/tasks/live",
+              match: (ctx) => ctx.method === "GET" && ctx.pathname === "/api/v1/tasks/live",
+              handle: (ctx) =>
+                ctx.searchParams.get("cursor") === "cursor-2"
+                  ? sse2.responseFor(ctx.request)
+                  : sse1.responseFor(ctx.request),
+            },
+            {
+              label: "PATCH /api/v1/tasks/:id",
+              match: (ctx) => ctx.method === "PATCH" && ctx.pathname.startsWith("/api/v1/tasks/"),
+              handle: () =>
+                Deferred.await(toggleGate).pipe(
+                  Effect.as(
+                    jsonResponse({
+                      ...page1Task,
+                      done: true,
+                      updatedAt: "2026-01-15T10:01:00.000Z",
+                    }),
+                  ),
+                ),
+            },
+          ],
+        });
+
+        yield* Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          yield* TestHost.settle;
+
+          yield* play.click(
+            HtmlLocator.role("checkbox", { name: 'Mark "Page 1 Task" as completed' }),
+          );
+
+          yield* play.click(HtmlLocator.role("button", { name: /Next/ }));
+          yield* TestHost.settle;
+          yield* Deferred.succeed(page2Gate, undefined);
+          yield* TestHost.settle;
+          yield* play.expect(Locator.text("Page 2 failed")).toExist();
+
+          yield* Deferred.succeed(toggleGate, undefined);
+          yield* TestHost.settle;
+          yield* play.expect(Locator.text("Page 2 failed")).toExist();
+        }).pipe(Effect.provide(layer), Effect.provideService(TasksLiveConfig, { jitter: false }));
+      }).pipe(Effect.scoped),
+  );
 });

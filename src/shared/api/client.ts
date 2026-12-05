@@ -1,10 +1,15 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as ErrorReporter from "effect/ErrorReporter";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { logExpectedDomainError } from "#shared/observability/error-reporting";
-import { type AnyApiError, type MapOpenApiError, normalizeClientFailure } from "./errors.ts";
+import { reportDomainOrDefectError } from "#shared/observability/error-reporting";
+import {
+  type AnyApiError,
+  clampUndeclaredStatusError,
+  type MapOpenApiError,
+  normalizeClientFailure,
+} from "./errors.ts";
 import {
   type CompleteFileUpload200,
   type CompleteFileUploadPathParams,
@@ -48,10 +53,6 @@ type OpError<
   K extends Exclude<keyof RawClient, "httpClient" | "live" | "liveSse" | "downloadFileStream">,
 > = MapOpenApiError<Effect.Error<ReturnType<RawClient[K]>>>;
 
-type StreamOpError<K extends "downloadFileStream"> = MapOpenApiError<
-  Stream.Error<ReturnType<RawClient[K]>>
->;
-
 function wrapApiEffect<A, E>(
   effect: Effect.Effect<A, E>,
   operationPath: string,
@@ -60,17 +61,21 @@ function wrapApiEffect<A, E>(
   return effect.pipe(
     Effect.catch((rawError) =>
       Effect.flatMap(normalizeClientFailure(rawError, operationPath), (normalized) => {
-        const mapped = normalized as MapOpenApiError<E>;
-        const logStep = ErrorReporter.isIgnored(normalized)
-          ? logExpectedDomainError(normalized, { operation: operationPath })
-          : Effect.void;
+        // When `rawError` arrived via `HttpClientError` (an undeclared HTTP status from
+        // `orElse: unexpectedStatus`), clamp any non-infrastructure status into `UnknownError`
+        // so the emitted runtime value is strictly a member of `MapOpenApiError<E>`.
+        const soundError: AnyApiError = HttpClientError.isHttpClientError(rawError)
+          ? clampUndeclaredStatusError(normalized)
+          : normalized;
+        const mapped = soundError as MapOpenApiError<E>;
+        const reportStep = reportDomainOrDefectError(soundError, { operation: operationPath });
         if (normalized._tag === "UnauthorizedError") {
-          return logStep.pipe(
+          return reportStep.pipe(
             Effect.flatMap(() => unauthorizedHandler.onUnauthorized(normalized)),
             Effect.flatMap(() => Effect.fail(mapped)),
           );
         }
-        return Effect.flatMap(logStep, () => Effect.fail(mapped));
+        return Effect.flatMap(reportStep, () => Effect.fail(mapped));
       }),
     ),
   );
@@ -80,25 +85,25 @@ function wrapApiStream<A, E>(
   stream: Stream.Stream<A, E>,
   operationPath: string,
   unauthorizedHandler: UnauthorizedHandlerShape,
-): Stream.Stream<A, MapOpenApiError<E>> {
+): Stream.Stream<A, AnyApiError> {
   return stream.pipe(
     Stream.catch((rawError) =>
       Stream.unwrap(
-        Effect.map(normalizeClientFailure(rawError, operationPath), (normalized: AnyApiError) => {
-          const mapped = normalized as MapOpenApiError<E>;
-          const logStep = ErrorReporter.isIgnored(normalized)
-            ? logExpectedDomainError(normalized, { operation: operationPath })
-            : Effect.void;
-          if (normalized._tag === "UnauthorizedError") {
-            return Stream.unwrap(
-              logStep.pipe(
-                Effect.flatMap(() => unauthorizedHandler.onUnauthorized(normalized)),
-                Effect.as(Stream.fail(mapped)),
-              ),
-            );
-          }
-          return Stream.unwrap(Effect.as(logStep, Stream.fail(mapped)));
-        }),
+        Effect.map(
+          normalizeClientFailure(rawError, operationPath),
+          (normalized: AnyApiError): Stream.Stream<never, AnyApiError> => {
+            const reportStep = reportDomainOrDefectError(normalized, { operation: operationPath });
+            if (normalized._tag === "UnauthorizedError") {
+              return Stream.unwrap(
+                reportStep.pipe(
+                  Effect.flatMap(() => unauthorizedHandler.onUnauthorized(normalized)),
+                  Effect.as(Stream.fail(normalized)),
+                ),
+              );
+            }
+            return Stream.unwrap(Effect.as(reportStep, Stream.fail(normalized)));
+          },
+        ),
       ),
     ),
   );
@@ -172,7 +177,7 @@ export interface ApiClientShape {
   ) => Effect.Effect<WithOptionalResponse<Uint8Array, Config>, OpError<"downloadFile">>;
   readonly downloadFileStream: (
     id: (typeof DownloadFilePathParams.Encoded)["id"],
-  ) => Stream.Stream<Uint8Array, StreamOpError<"downloadFileStream">>;
+  ) => Stream.Stream<Uint8Array, AnyApiError>;
   readonly getFileUrl: <Config extends OperationConfig | undefined = undefined>(
     id: (typeof GetFileUrlPathParams.Encoded)["id"],
     options?: { readonly config?: Config },

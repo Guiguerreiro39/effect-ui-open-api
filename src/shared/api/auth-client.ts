@@ -1,13 +1,12 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as ErrorReporter from "effect/ErrorReporter";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { logExpectedDomainError } from "#shared/observability/error-reporting";
+import { reportDomainOrDefectError } from "#shared/observability/error-reporting";
 import {
   type AnyApiError,
   normalizeClientFailure,
@@ -108,22 +107,25 @@ function decodeAuthJson<A>(
     const raw = yield* response.json.pipe(
       Effect.catch((err) =>
         Effect.flatMap(normalizeClientFailure(err, operationPath), (normalized) =>
-          Effect.fail(normalized),
+          reportDomainOrDefectError(normalized, { operation: operationPath }).pipe(
+            Effect.flatMap(() => Effect.fail(normalized)),
+          ),
         ),
       ),
     );
     return yield* decode(raw).pipe(
-      Effect.catch((schemaError) =>
-        Effect.fail(
-          new SchemaDecodeError({
-            path: operationPath,
-            cause: schemaError,
-            ...(typeof response.headers["x-request-id"] === "string"
-              ? { requestId: response.headers["x-request-id"] }
-              : {}),
-          }),
-        ),
-      ),
+      Effect.catch((schemaError) => {
+        const decodeError = new SchemaDecodeError({
+          path: operationPath,
+          cause: schemaError,
+          ...(typeof response.headers["x-request-id"] === "string"
+            ? { requestId: response.headers["x-request-id"] }
+            : {}),
+        });
+        return reportDomainOrDefectError(decodeError, { operation: operationPath }).pipe(
+          Effect.flatMap(() => Effect.fail(decodeError)),
+        );
+      }),
     );
   });
 }
@@ -140,16 +142,16 @@ function executeAuthRequest<A>(
       .pipe(
         Effect.catch((err) =>
           Effect.flatMap(normalizeClientFailure(err, operationPath), (normalized) =>
-            Effect.fail(normalized),
+            reportDomainOrDefectError(normalized, { operation: operationPath }).pipe(
+              Effect.flatMap(() => Effect.fail(normalized)),
+            ),
           ),
         ),
       );
 
     if (response.status < 200 || response.status >= 300) {
       const apiError = yield* normalizeHttpResponseError(response);
-      if (ErrorReporter.isIgnored(apiError)) {
-        yield* logExpectedDomainError(apiError, { operation: operationPath });
-      }
+      yield* reportDomainOrDefectError(apiError, { operation: operationPath });
       return yield* Effect.fail(apiError);
     }
 

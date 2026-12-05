@@ -1,20 +1,27 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as OtlpExporter from "effect/observability/OtlpExporter";
+import * as References from "effect/References";
 import { ClientConfig } from "#shared/config/client";
 import { ServerConfig } from "#shared/config/server";
+import { effectUiCrashLoggerLayer } from "#shared/observability/error-reporting";
 import {
   BROWSER_OTLP_BASE_URL,
   BROWSER_OTLP_MAX_BATCH_SIZE,
   installOtlpFlushListeners,
   makeBrowserOtlpLayer,
   makeServerLoggerLayer,
+  makeServerObservabilityLayer,
   makeServerOtlpLayer,
   parseOtlpHeaders,
 } from "#shared/observability/otlp";
 import { emptyResponse, makeTestHttpClient } from "#test/fakes/http";
+import { makeTestErrorReporter } from "#test/fakes/observability";
 
 describe("shared/observability/otlp", () => {
   it("parses OTEL_EXPORTER_OTLP_HEADERS key=value pairs with percent-decoding", () => {
@@ -198,23 +205,121 @@ describe("shared/observability/otlp", () => {
   );
 
   it.effect(
-    "builds makeServerLoggerLayer for both production (JSON) and development (pretty)",
+    "builds makeServerLoggerLayer preserving both consoleJson/consolePretty AND effectUiCrashLoggerLayer",
     () =>
       Effect.gen(function* () {
-        yield* Effect.void.pipe(
-          Effect.provide(
-            makeServerLoggerLayer({ isProduction: true }).pipe(
-              Layer.provide(ServerConfig.layerFromRecord({ LOG_LEVEL: "Info" }).pipe(Layer.orDie)),
+        const reporter = makeTestErrorReporter({ mergeWithExisting: false });
+        const prodLayer = makeServerLoggerLayer({ isProduction: true }).pipe(
+          Layer.provideMerge(reporter.layer),
+          Layer.provide(ServerConfig.layerFromRecord({ LOG_LEVEL: "Info" }).pipe(Layer.orDie)),
+        );
+
+        yield* Effect.gen(function* () {
+          const loggers = yield* Effect.withFiber((f) =>
+            Effect.succeed(f.getRef(References.CurrentLoggers)),
+          );
+          expect(loggers.has(Logger.consoleJson)).toBe(true);
+          expect(loggers.size).toBeGreaterThanOrEqual(2);
+
+          yield* Effect.logError("boom-1", Cause.die(new Error("boom-1")));
+          expect(reporter.reports().map((r) => r.error.message)).toEqual(["boom-1"]);
+        }).pipe(Effect.provide(prodLayer));
+
+        const devLayer = makeServerLoggerLayer({ isProduction: false }).pipe(
+          Layer.provide(ServerConfig.layerFromRecord({ LOG_LEVEL: "Debug" }).pipe(Layer.orDie)),
+        );
+        yield* Effect.withFiber((f) => {
+          expect(f.getRef(References.CurrentLoggers).size).toBeGreaterThanOrEqual(2);
+          return Effect.void;
+        }).pipe(Effect.provide(devLayer));
+      }),
+  );
+
+  it.effect(
+    "makeServerObservabilityLayer preserves consoleJson, crash bridge, OTLP log export, AND mounts a server ErrorReporter",
+    () =>
+      Effect.gen(function* () {
+        const configuredHttp = makeTestHttpClient({
+          "POST /v1/logs": () => emptyResponse(200),
+          "POST /v1/traces": () => emptyResponse(200),
+          "POST /v1/metrics": () => emptyResponse(200),
+        });
+        const extraReporter = makeTestErrorReporter({ mergeWithExisting: false });
+
+        const serverObsLayer = makeServerObservabilityLayer({ isProduction: true }).pipe(
+          Layer.provideMerge(extraReporter.layer),
+          Layer.provide(
+            ServerConfig.layerFromRecord({
+              LOG_LEVEL: "Info",
+              OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.internal:4318",
+            }).pipe(Layer.orDie),
+          ),
+          Layer.provide(configuredHttp.httpClientLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const loggers = yield* Effect.withFiber((f) =>
+            Effect.succeed(f.getRef(References.CurrentLoggers)),
+          );
+          const reporters = yield* Effect.withFiber((f) =>
+            Effect.succeed(f.getRef(ErrorReporter.CurrentErrorReporters)),
+          );
+          expect(loggers.has(Logger.consoleJson)).toBe(true);
+          // consoleJson + crashBridge + OTLP logger
+          expect(loggers.size).toBeGreaterThanOrEqual(3);
+          // extraReporter + production serverErrorReporterLayer
+          expect(reporters.size).toBeGreaterThanOrEqual(2);
+
+          yield* Effect.logInfo("Combined server log");
+          yield* Effect.logError("Crash bridged", Cause.die(new Error("server-crash-1")));
+
+          const flusher = yield* OtlpExporter.Flusher;
+          yield* flusher.flush;
+        }).pipe(Effect.provide(serverObsLayer));
+
+        const requests = yield* configuredHttp.recorded();
+        expect(requests.some((r) => r.pathname === "/v1/logs")).toBe(true);
+        expect(extraReporter.reports().some((r) => r.error.message === "server-crash-1")).toBe(
+          true,
+        );
+      }),
+  );
+
+  it.effect(
+    "Tier 1 browser pipeline (effectUiCrashLoggerLayer over makeBrowserOtlpLayer) preserves BOTH OTLP export AND crash bridge",
+    () =>
+      Effect.gen(function* () {
+        const fetchCalls: Array<string> = [];
+        const fakeFetch: typeof globalThis.fetch = async (input) => {
+          fetchCalls.push(
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+          );
+          return new Response(null, { status: 200 });
+        };
+        const reporter = makeTestErrorReporter({ mergeWithExisting: false });
+        const configLayer = ClientConfig.layerFromRecord({
+          VITE_OTLP_ENABLED: "true",
+        }).pipe(Layer.orDie);
+
+        const tier1Layer = effectUiCrashLoggerLayer.pipe(
+          Layer.provideMerge(
+            makeBrowserOtlpLayer({ baseUrl: "http://localhost:3000/otlp" }).pipe(
+              Layer.provide(configLayer),
             ),
           ),
+          Layer.provideMerge(reporter.layer),
+          Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fakeFetch)),
         );
-        yield* Effect.void.pipe(
-          Effect.provide(
-            makeServerLoggerLayer({ isProduction: false }).pipe(
-              Layer.provide(ServerConfig.layerFromRecord({ LOG_LEVEL: "Debug" }).pipe(Layer.orDie)),
-            ),
-          ),
-        );
+
+        yield* Effect.gen(function* () {
+          yield* Effect.logInfo("Browser Tier 1 OTLP log");
+          yield* Effect.logError("Browser crash", Cause.die(new Error("browser-crash-1")));
+          const flusher = yield* OtlpExporter.Flusher;
+          yield* flusher.flush;
+        }).pipe(Effect.provide(tier1Layer));
+
+        expect(fetchCalls.some((url) => url.endsWith("/otlp/v1/logs"))).toBe(true);
+        expect(reporter.reports().map((r) => r.error.message)).toEqual(["browser-crash-1"]);
       }),
   );
 });

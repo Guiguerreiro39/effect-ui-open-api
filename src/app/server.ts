@@ -5,14 +5,11 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as Layer from "effect/Layer";
 import { makeProductionHttpServerLayer } from "#app/server-runtime";
 import { ServerConfig } from "#shared/config/server";
-import { makeServerLoggerLayer, makeServerOtlpLayer } from "#shared/observability/otlp";
+import { makeServerObservabilityLayer } from "#shared/observability/otlp";
 
 const clientDir = resolve(process.cwd(), "dist/client");
 
-const ServerObservabilityLive = Layer.mergeAll(
-  makeServerLoggerLayer({ isProduction: true }),
-  makeServerOtlpLayer,
-);
+const ServerObservabilityLive = makeServerObservabilityLayer({ isProduction: true });
 
 const ServerLive = makeProductionHttpServerLayer({ clientDir }).pipe(
   Layer.provideMerge(ServerObservabilityLive),
