@@ -7,6 +7,8 @@ import { Toaster } from "@effect/ui-kit/Toaster";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { App } from "#app/app";
+import { AuthClient } from "#shared/api/auth-client";
+import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { ApiClient } from "#shared/api/client";
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
@@ -27,20 +29,25 @@ function readDehydratedState(): Renderer.State | undefined {
 }
 
 const ClientConfigLive = ClientConfig.layerBrowser.pipe(Layer.orDie);
+const UnauthorizedHandlerLive = UnauthorizedHandler.live;
 const ApiHttpClientLive = ApiHttpClient.layerBrowser.pipe(Layer.provide(ClientConfigLive));
 const ApiClientLive = ApiClient.layer.pipe(
   Layer.provide(ApiHttpClientLive),
-  Layer.provide(UnauthorizedHandler.layerNoop),
+  Layer.provide(UnauthorizedHandlerLive),
 );
+const AuthClientLive = AuthClient.layer.pipe(Layer.provide(ApiHttpClientLive));
+const AuthSessionQueryLive = AuthSessionQuery.layer.pipe(Layer.provide(AuthClientLive));
 
 const BrowserCompositionRoot = Layer.mergeAll(
   BrowserRouter.layer({ routes: AppRoute }),
   ThemeStorage.layerBrowser,
   Toaster.layer,
   ClientConfigLive,
-  UnauthorizedHandler.layerNoop,
+  UnauthorizedHandlerLive,
   ApiHttpClientLive,
   ApiClientLive,
+  AuthClientLive,
+  AuthSessionQueryLive,
 );
 
 const program = Effect.gen(function* () {

@@ -2,6 +2,7 @@ import * as HtmlServer from "@effect/ui/html/HtmlServer";
 import * as Router from "@effect/ui/Router";
 import { Toaster } from "@effect/ui-kit/Toaster";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -12,11 +13,14 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { App } from "#app/app";
 import { makeReverseProxyRoutes } from "#app/reverse-proxy";
+import { AuthClient, type AuthEnvelope } from "#shared/api/auth-client";
+import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { ApiClient } from "#shared/api/client";
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
 import { ServerConfig } from "#shared/config/server";
 import { ThemeStorage } from "#shared/lib/theme";
+import { guardRoute, isProtectedRoute } from "#shared/routing/guards";
 import { AppRoute } from "#shared/routing/routes";
 
 export interface AppServerRouterOptions {
@@ -73,6 +77,9 @@ function renderSsrResponse(
       }
     }
 
+    const resolvedRoute: AppRoute = Option.isSome(resolvedOption)
+      ? resolvedOption.value.route
+      : AppRoute.NotFound({ params: { "*": request.url.replace(/^\/+/, "") } });
     const isNotFound = Option.isNone(resolvedOption) || resolvedOption.value.notFound;
 
     const perRequestApiHttpLayer = ApiHttpClient.layerServerRequest({
@@ -82,9 +89,49 @@ function renderSsrResponse(
       requestId,
     }).pipe(Layer.provide(sharedHttpClientLayer), Layer.provide(serverConfigLayer));
 
+    const perRequestAuthClientLayer = AuthClient.layer.pipe(Layer.provide(perRequestApiHttpLayer));
+
+    const sessionExit = yield* Effect.exit(
+      Effect.flatMap(AuthClient, (auth) => auth.getSession()).pipe(
+        Effect.provide(perRequestAuthClientLayer),
+      ),
+    );
+
+    let initialSession: AuthEnvelope | null;
+    if (Exit.isFailure(sessionExit)) {
+      if (isProtectedRoute(resolvedRoute)) {
+        return HttpServerResponse.text("Authentication service temporarily unavailable.", {
+          status: 503,
+          contentType: "text/plain; charset=utf-8",
+          headers: {
+            "cache-control": "no-store",
+            "x-request-id": requestId,
+          },
+        });
+      }
+      initialSession = null;
+    } else {
+      initialSession = sessionExit.value;
+    }
+
+    const guardDecision = guardRoute(resolvedRoute, initialSession);
+    if (guardDecision._tag === "Redirect") {
+      return HttpServerResponse.redirect(AppRoute.print(guardDecision.to), {
+        status: 302,
+        headers: {
+          "cache-control": "no-store",
+          "x-request-id": requestId,
+        },
+      });
+    }
+
     const perRequestApiClientLayer = ApiClient.layer.pipe(
       Layer.provide(perRequestApiHttpLayer),
       Layer.provide(UnauthorizedHandler.layerNoop),
+    );
+
+    const perRequestSessionQueryLayer = AuthSessionQuery.toLayer(() =>
+      Effect.succeed(initialSession),
     );
 
     const perRequestLayer = Layer.mergeAll(
@@ -94,6 +141,8 @@ function renderSsrResponse(
       UnauthorizedHandler.layerNoop,
       perRequestApiHttpLayer,
       perRequestApiClientLayer,
+      perRequestAuthClientLayer,
+      perRequestSessionQueryLayer,
     );
 
     const rendered = yield* HtmlServer.renderToHtml(App, Router.props(AppRoute), {
