@@ -203,10 +203,12 @@ describe("FilesWorkspace HtmlPlay & Workbench Case flows (Ticket #26)", () => {
           .toHaveAttribute("data-upload-status", "completed");
         yield* play.expect(Locator.testId(`file-row-${uploadedNotes.id}`)).toExist();
 
-        // Registry evicted upload-1 on Completed, still holds upload-2 (canceled, retryable)
+        // Registry evicted upload-1 on Completed and staged empty.txt on validation rejection,
+        // so only upload-2 (canceled, retryable) remains until unmount.
         const registry = yield* UploadFileRegistry;
         expect(Option.isNone(yield* registry.get("upload-1"))).toBe(true);
         expect(Option.isSome(yield* registry.get("upload-2"))).toBe(true);
+        expect(yield* registry.size()).toBe(1);
 
         // Navigating away from /files unmounts FilesWorkspace and clears UploadFileRegistry!
         yield* Effect.flatMap(Router.Router, (r) => r.push(AppRoute.Home()));
@@ -676,6 +678,39 @@ describe("FilesWorkspace HtmlPlay & Workbench Case flows (Ticket #26)", () => {
           ),
         );
         expect(directReporter.reports()).toHaveLength(1);
+        // Mixed FileDrop batch (valid + invalid-type rejected by FileDrop) preserves both
+        // the active upload and the rejection alert in order without leaking File handles.
+        const mixedTransport = makeTestUploadTransport({ mode: "manual" });
+        yield* Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          yield* TestHost.settle;
+          yield* play.click(HtmlLocator.role("button", { name: "Choose Files" }));
+          yield* TestFiles.choose([
+            new File(["ok"], "valid.txt", { type: "text/plain" }),
+            new File(["bin"], "script.exe", { type: "application/x-msdownload" }),
+          ]);
+          yield* TestHost.settle;
+
+          expect(mixedTransport.transfers).toHaveLength(1);
+          yield* play
+            .expect(Locator.testId("files-validation-alert"))
+            .toHaveText(/1 file was rejected.*1 valid file is uploading now/);
+          const registry = yield* UploadFileRegistry;
+          expect(yield* registry.size()).toBe(1);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeAppTestLayer({
+              url: "/files",
+              auth: "user",
+              uploadTransport: mixedTransport,
+              httpRoutes: {
+                "GET /api/v1/files": () =>
+                  jsonResponse({ data: [], meta: { nextCursor: null, hasMore: false } }),
+              },
+            }),
+          ),
+        );
       }),
   );
 });

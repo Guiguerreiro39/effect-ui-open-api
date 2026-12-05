@@ -12,6 +12,7 @@ import {
   EvictUploadFileCommand,
   type FileRecord,
   FilesQueryError,
+  type StagedPickedFile,
   UploadFileCommand,
   UploadFileEventSchema,
 } from "#features/files/api/files";
@@ -46,10 +47,13 @@ const BASE_PROPS = {
   canReadAll: false,
 };
 
-function makeSyntheticFile(name: string, type: string, sizeBytes: number): File {
-  const file = new File(["x"], name, { type });
-  Object.defineProperty(file, "size", { value: sizeBytes });
-  return file;
+function makeStagedFile(
+  registryKey: string,
+  name: string,
+  type: string,
+  size: number,
+): StagedPickedFile {
+  return { registryKey, name, type, size };
 }
 
 describe("FilesWorkspace state-space invariants (Story.make, Story.explore, Story.check)", () => {
@@ -68,7 +72,12 @@ describe("FilesWorkspace state-space invariants (Story.make, Story.explore, Stor
         ).toBe(true);
 
         // Pick a 12 MiB PDF -> auto resolves to "presigned"
-        const bigPdf = makeSyntheticFile("large-report.pdf", "application/pdf", 12 * 1024 * 1024);
+        const bigPdf = makeStagedFile(
+          "staged-big-pdf",
+          "large-report.pdf",
+          "application/pdf",
+          12 * 1024 * 1024,
+        );
         story.send(FilesWorkspaceMessage.PickedFiles({ files: [bigPdf] }));
 
         const initialItem = story.model.uploadQueue[0];
@@ -76,6 +85,15 @@ describe("FilesWorkspace state-space invariants (Story.make, Story.explore, Stor
         expect(initialItem?.attempt).toBe(1);
         expect(initialItem?.resolvedStrategy).toBe("presigned");
         expect(initialItem?.status).toBe("queued");
+        expect(story.pending.at(-1)?.command.args).toEqual({
+          uploadId: "upload-1",
+          attempt: 1,
+          name: "large-report.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 12 * 1024 * 1024,
+          resolvedStrategy: "presigned",
+          registryKey: "staged-big-pdf",
+        });
 
         // Stream Step 1 -> Step 2 -> Step 3 failure through the pending stream Command
         story
@@ -204,7 +222,7 @@ describe("FilesWorkspace state-space invariants (Story.make, Story.explore, Stor
           .shared(SessionProvider, SESSION_VALUE)
           .loaded("files", { data: [], meta: { nextCursor: null, hasMore: false } });
 
-        const smallTxt = makeSyntheticFile("notes.txt", "text/plain", 512);
+        const smallTxt = makeStagedFile("staged-notes-txt", "notes.txt", "text/plain", 512);
         story.send(FilesWorkspaceMessage.PickedFiles({ files: [smallTxt] }));
         story.next(
           UploadFileCommand,
@@ -239,6 +257,27 @@ describe("FilesWorkspace state-space invariants (Story.make, Story.explore, Stor
           .send(FilesWorkspaceMessage.ClickedDismissUpload({ uploadId: "upload-1" }))
           .expectExact(EvictUploadFileCommand.make({ uploadId: "upload-1" }))
           .resolve(EvictUploadFileCommand, Component.noop);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "evicts staged registryKey via EvictUploadFileCommand when a staged file fails client validation",
+    () =>
+      Effect.gen(function* () {
+        const story = yield* Story.make(FilesWorkspaceNoDeps, BASE_PROPS);
+        story
+          .shared(SessionProvider, SESSION_VALUE)
+          .loaded("files", { data: [], meta: { nextCursor: null, hasMore: false } });
+
+        const emptyTxt = makeStagedFile("staged-empty-1", "empty.txt", "text/plain", 0);
+        story
+          .send(FilesWorkspaceMessage.PickedFiles({ files: [emptyTxt] }))
+          .expectExact(EvictUploadFileCommand.make({ uploadId: "staged-empty-1" }))
+          .resolve(EvictUploadFileCommand, Component.noop);
+
+        expect(story.model.uploadQueue[0]?.status).toBe("failed");
+        expect(story.model.uploadQueue[0]?.canRetry).toBe(false);
+        expect(Option.isSome(story.model.validationAlert)).toBe(true);
       }).pipe(Effect.scoped),
   );
 
@@ -336,7 +375,7 @@ describe("FilesWorkspace state-space invariants (Story.make, Story.explore, Stor
   it.effect(
     "verifies randomized interleavings of upload picks, progress, cancel, attempt-guarded retry, and dismiss via Story.check",
     () => {
-      const sampleFile = makeSyntheticFile("report.pdf", "application/pdf", 2048);
+      const sampleFile = makeStagedFile("staged-report-pdf", "report.pdf", "application/pdf", 2048);
       return Story.check(FilesWorkspaceNoDeps, BASE_PROPS, {
         runs: 60,
         messages: Arbitrary.schema(

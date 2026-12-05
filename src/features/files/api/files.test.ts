@@ -17,6 +17,8 @@ import {
   type FileRecord,
   FilesLayer,
   FilesListQuery,
+  type StagedPickedFile,
+  StagePickedFilesCommand,
   UploadFileCommand,
   UploadFileEventSchema,
 } from "#features/files/api/files";
@@ -61,7 +63,21 @@ const HarnessMessage = UiSchema.TaggedEnum({
     resolvedStrategy: Schema.Literals(["direct", "presigned"]),
     resumeStage: Schema.optional(Schema.Literals(["completing"])),
     pendingFileId: Schema.optional(Schema.String),
+    registryKey: Schema.optional(Schema.String),
     file: Schema.optional(Schema.instanceOf(File)),
+  },
+  StageFiles: {
+    files: Schema.Array(Schema.instanceOf(File)),
+  },
+  StagedFiles: {
+    files: Schema.Array(
+      Schema.Struct({
+        registryKey: Schema.String,
+        name: Schema.String,
+        size: Schema.Number,
+        type: Schema.String,
+      }),
+    ),
   },
   UploadEvent: { event: UploadFileEventSchema },
   RunDirectDownload: {
@@ -85,6 +101,14 @@ const FilesApiHarness = Html.component({
   model: Schema.Struct({
     events: Schema.Array(UploadFileEventSchema),
     doneActions: Schema.Array(Schema.String),
+    staged: Schema.Array(
+      Schema.Struct({
+        registryKey: Schema.String,
+        name: Schema.String,
+        size: Schema.Number,
+        type: Schema.String,
+      }),
+    ),
   }),
   message: HarnessMessage,
   queries: {
@@ -94,8 +118,17 @@ const FilesApiHarness = Html.component({
     },
   },
 }).make({
-  init: () => ({ events: [], doneActions: [] }),
+  init: () => ({ events: [], doneActions: [], staged: [] }),
   update: {
+    StageFiles: ($, { files }) =>
+      $.run(
+        StagePickedFilesCommand.make({ files }).pipe(
+          Command.map((staged: ReadonlyArray<StagedPickedFile>) =>
+            HarnessMessage.StagedFiles({ files: staged }),
+          ),
+        ),
+      ),
+    StagedFiles: ($, { files }) => $.evolve({ staged: files }),
     StartUpload: ($, args) =>
       $.run(
         UploadFileCommand.make({
@@ -107,6 +140,7 @@ const FilesApiHarness = Html.component({
           resolvedStrategy: args.resolvedStrategy,
           ...(args.resumeStage !== undefined ? { resumeStage: args.resumeStage } : {}),
           ...(args.pendingFileId !== undefined ? { pendingFileId: args.pendingFileId } : {}),
+          ...(args.registryKey !== undefined ? { registryKey: args.registryKey } : {}),
           ...(args.file !== undefined ? { file: args.file } : {}),
         }).pipe(Command.map((event) => HarnessMessage.UploadEvent({ event }))),
       ),
@@ -478,6 +512,77 @@ describe("files/api/files Commands & Queries (ADR-0009)", () => {
         );
         yield* TestHost.settle;
         expect(play.root.model()?.doneActions).toContain("deleted");
+      }).pipe(Effect.scoped, Effect.provide(fullLayer));
+    },
+  );
+
+  it.effect(
+    "StagePickedFilesCommand stores Files under staged-<uuid> keys and UploadFileCommand moves registryKey to uploadId",
+    () => {
+      const testHttp = makeTestHttpClient({
+        "GET /api/v1/files": () =>
+          jsonResponse({ data: [], meta: { nextCursor: null, hasMore: false } }),
+      });
+      const uploadFake = makeTestUploadTransport({ mode: "manual" });
+      const downloadFake = makeTestBrowserDownload();
+      const configLayer = ClientConfig.layerFromRecord({ VITE_API_URL: "" }).pipe(Layer.orDie);
+      const apiHttpLayer = ApiHttpClient.layerClient.pipe(
+        Layer.provide(testHttp.httpClientLayer),
+        Layer.provide(configLayer),
+      );
+      const apiClientLayer = ApiClient.layer.pipe(
+        Layer.provide(apiHttpLayer),
+        Layer.provide(UnauthorizedHandler.layerNoop),
+      );
+      const baseServices = Layer.mergeAll(
+        configLayer,
+        apiHttpLayer,
+        apiClientLayer,
+        UnauthorizedHandler.layerNoop,
+        uploadFake.layer,
+        UploadFileRegistry.layer,
+        downloadFake.layer,
+        Toaster.layer,
+      );
+      const fullLayer = FilesLayer.pipe(
+        Layer.provideMerge(baseServices),
+        Layer.provideMerge(TestFiles.layer),
+        Layer.provideMerge(TestHost.layer()),
+      );
+
+      return Effect.gen(function* () {
+        const root = yield* TestHost.mount(FilesApiHarness, {});
+        yield* TestHost.settle;
+
+        const file = new File(["staged-bytes"], "staged.txt", { type: "text/plain" });
+        root.send(HarnessMessage.StageFiles({ files: [file] }));
+        yield* TestHost.settle;
+
+        const staged = root.model()?.staged[0];
+        expect(staged?.registryKey.startsWith("staged-")).toBe(true);
+        expect(staged?.name).toBe("staged.txt");
+        if (!staged) throw new Error("Expected staged file metadata");
+
+        const reg = yield* UploadFileRegistry;
+        expect(Option.isSome(yield* reg.get(staged.registryKey))).toBe(true);
+
+        root.send(
+          HarnessMessage.StartUpload({
+            uploadId: "up-from-stage",
+            attempt: 1,
+            name: staged.name,
+            mimeType: "text/plain",
+            sizeBytes: staged.size,
+            resolvedStrategy: "direct",
+            registryKey: staged.registryKey,
+          }),
+        );
+        yield* TestHost.settle;
+
+        // Staged key was moved to uploadId and deleted
+        expect(Option.isNone(yield* reg.get(staged.registryKey))).toBe(true);
+        expect(Option.isSome(yield* reg.get("up-from-stage"))).toBe(true);
+        expect(uploadFake.transfers).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(fullLayer));
     },
   );

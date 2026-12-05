@@ -39,12 +39,12 @@ Completion criterion: `http://127.0.0.1:9999/health`, `http://127.0.0.1:3000/hea
 1. **HTTP & Proxy Doctor**:
 
    ```bash
-   curl -fsS -D .verification/doctor-health.headers http://127.0.0.1:3000/health | tee .verification/doctor-health.json
-   curl -fsS http://127.0.0.1:3000/showcase | grep -qi "<!doctype html>"
-   curl -fsS http://127.0.0.1:3000/api/health > .verification/doctor-api-health.json
+   curl -fsS -D .verification/doctor-health.headers http://localhost:3000/health | tee .verification/doctor-health.json
+   curl -fsS http://localhost:3000/showcase | grep -qi "<!doctype html>"
+   curl -fsS http://localhost:3000/api/auth/get-session > .verification/doctor-api-session.json
    ```
 
-   Assert `/health` returns HTTP `200` with `{"status":"ok",...}` and `cache-control: no-cache, no-store, must-revalidate`, `/showcase` returns SSR HTML, and `/api/health` proxies cleanly to `hono-open-api`.
+   Assert `/health` returns HTTP `200` with `{"status":"ok",...}` and `cache-control: no-cache, no-store, must-revalidate`, `/showcase` returns SSR HTML, and `/api/auth/get-session` proxies cleanly to `hono-open-api` (`200` with `null` when unauthenticated).
 
 2. **DevTools MCP Doctor (`http://127.0.0.1:4774/mcp`)**:
    - Open `http://127.0.0.1:3000/showcase` in the browser harness.

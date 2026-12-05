@@ -42,6 +42,21 @@ export const FilesListResponseSchema = Schema.Struct({
 });
 export type FilesListResponse = typeof FilesListResponseSchema.Type;
 
+export const PickedFileMetaSchema = Schema.Struct({
+  name: Schema.String,
+  size: Schema.Number,
+  type: Schema.String,
+});
+export type PickedFileMeta = typeof PickedFileMetaSchema.Type;
+
+export const StagedPickedFileSchema = Schema.Struct({
+  registryKey: Schema.String,
+  name: Schema.String,
+  size: Schema.Number,
+  type: Schema.String,
+});
+export type StagedPickedFile = typeof StagedPickedFileSchema.Type;
+
 export class FilesQueryError extends Schema.TaggedError<FilesQueryError>()("FilesQueryError", {
   code: Schema.String,
   message: Schema.String,
@@ -213,11 +228,51 @@ function isResumeFallbackConflict(error: AnyApiError): boolean {
 }
 
 /**
+ * Stages browser-picked `File` handles in the scoped `UploadFileRegistry` under unique
+ * `staged-<uuid>` keys and returns 100% JSON-serializable metadata (`StagedPickedFile`)
+ * so `FilesWorkspaceMessage` stays wire-serializable for DevTools & `Story.fromLog`.
+ */
+export class StagePickedFilesCommand extends Command.Service<StagePickedFilesCommand>()(
+  "files/StagePickedFiles",
+  {
+    args: {
+      files: Schema.Array(Schema.instanceOf(File)),
+    },
+    success: Schema.Array(StagedPickedFileSchema),
+    mode: "queue",
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const registry = yield* UploadFileRegistry;
+      let fallbackCounter = 0;
+      return ({ files }) =>
+        Effect.forEach(files, (file) =>
+          Effect.gen(function* () {
+            const uuid =
+              typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                ? crypto.randomUUID()
+                : `${Date.now()}-${++fallbackCounter}`;
+            const registryKey = `staged-${uuid}`;
+            yield* registry.set(registryKey, file);
+            return {
+              registryKey,
+              name: file.name,
+              size: file.size,
+              type: file.type,
+            } satisfies StagedPickedFile;
+          }),
+        );
+    }),
+  );
+}
+
+/**
  * Single grouped streaming upload Command (`ADR-0009`):
  * - `stream: true`, `group: ["uploadId"]`, `mode: "switch"`
  * - Gated by a Layer-scoped `Semaphore(3)` (no module globals)
- * - Stores initial `File` handle in scoped `UploadFileRegistry` before acquiring a permit
- *   (args type optional initial `file` with `Schema.optional(Schema.instanceOf(File))`, never `Schema.File`)
+ * - Moves staged `registryKey` handle (or stores optional direct `file`) into `uploadId` in the
+ *   scoped `UploadFileRegistry` before acquiring a permit
  * - Omits declarative `invalidates` and explicitly invalidates `FilesListQuery` strictly on `Completed`
  * - Cancels cleanly via `Command.interrupt(UploadFileCommand, { uploadId })`
  * - Resumes Step 3 directly on `"completing"` Retry and transparently falls back to Step 1 on
@@ -233,6 +288,7 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
     resolvedStrategy: ResolvedUploadStrategySchema,
     resumeStage: Schema.optional(Schema.Literals(["completing"])),
     pendingFileId: Schema.optional(Schema.String),
+    registryKey: Schema.optional(Schema.String),
     file: Schema.optional(Schema.instanceOf(File)),
   },
   success: UploadFileEventSchema,
@@ -274,6 +330,7 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
           resolvedStrategy,
           resumeStage,
           pendingFileId,
+          registryKey,
           file: initialFile,
         } = args;
 
@@ -556,6 +613,12 @@ export class UploadFileCommand extends Command.Service<UploadFileCommand>()("fil
           Effect.gen(function* () {
             if (initialFile !== undefined) {
               yield* registry.set(uploadId, initialFile);
+            } else if (registryKey !== undefined) {
+              const stagedFile = yield* registry.get(registryKey);
+              if (Option.isSome(stagedFile)) {
+                yield* registry.set(uploadId, stagedFile.value);
+                yield* registry.delete(registryKey);
+              }
             }
             yield* semaphore.takeScoped(1);
             return resolvedStrategy === "direct" ? runDirect() : runPresigned();
@@ -734,6 +797,7 @@ export class DeleteFileCommand extends Command.Service<DeleteFileCommand>()("fil
 
 export const FilesLayer = Layer.mergeAll(
   FilesListQuery.layer,
+  StagePickedFilesCommand.layer,
   UploadFileCommand.layer,
   EvictUploadFileCommand.layer,
   DownloadDirectCommand.layer,

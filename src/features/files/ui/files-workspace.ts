@@ -20,7 +20,9 @@ import {
   type FilesListArgs,
   FilesListQuery,
   FilesListResponseSchema,
+  PickedFileMetaSchema,
   RetryFilesListCommand,
+  StagedPickedFileSchema,
   UploadFileCommand,
   UploadFileEventSchema,
 } from "#features/files/api/files";
@@ -111,9 +113,9 @@ export const FilesWorkspaceMessage = UiSchema.TaggedEnum({
   ClickedRetryList: {},
   ClickedRefreshList: {},
   SelectedStrategy: { strategy: UploadStrategySchema },
-  PickedFiles: { files: Schema.Array(Schema.instanceOf(File)) },
+  PickedFiles: { files: Schema.Array(StagedPickedFileSchema) },
   RejectedFiles: {
-    files: Schema.Array(Schema.instanceOf(File)),
+    files: Schema.Array(PickedFileMetaSchema),
     reason: FileDropRejectReason,
   },
   DismissedValidationAlert: {},
@@ -288,7 +290,7 @@ export const FilesWorkspaceNoDeps = Html.component({
 
       let seq = $.model.nextUploadSeq;
       const newItems: Array<UploadQueueItem> = [];
-      const commands: Array<
+      const uploadCommands: Array<
         Command.Mapped<
           Command.Issued<
             typeof UploadFileEventSchema.Type,
@@ -298,6 +300,9 @@ export const FilesWorkspaceNoDeps = Html.component({
           >,
           FilesWorkspaceMessage
         >
+      > = [];
+      const evictCommands: Array<
+        Command.Issued<Component.Noop, EvictUploadFileCommand, Component.Noop, "Effect">
       > = [];
       let acceptedCount = 0;
       let rejectedCount = 0;
@@ -327,6 +332,7 @@ export const FilesWorkspaceNoDeps = Html.component({
             uploadedFile: Option.none(),
             canRetry: false,
           });
+          evictCommands.push(EvictUploadFileCommand.make({ uploadId: file.registryKey }));
           continue;
         }
 
@@ -350,7 +356,7 @@ export const FilesWorkspaceNoDeps = Html.component({
           canRetry: true,
         });
 
-        commands.push(
+        uploadCommands.push(
           UploadFileCommand.make({
             uploadId,
             attempt: 1,
@@ -358,7 +364,7 @@ export const FilesWorkspaceNoDeps = Html.component({
             mimeType: validation.mimeType,
             sizeBytes: file.size,
             resolvedStrategy: validation.resolvedStrategy,
-            file,
+            registryKey: file.registryKey,
           }).pipe(Command.map((event) => FilesWorkspaceMessage.ReceivedUploadEvent({ event }))),
         );
       }
@@ -374,7 +380,16 @@ export const FilesWorkspaceNoDeps = Html.component({
         validationAlert: nextAlert,
       });
 
-      return commands.length > 0 ? step.run(...commands) : step;
+      if (evictCommands.length > 0 && uploadCommands.length > 0) {
+        return step.run(...evictCommands, ...uploadCommands);
+      }
+      if (uploadCommands.length > 0) {
+        return step.run(...uploadCommands);
+      }
+      if (evictCommands.length > 0) {
+        return step.run(...evictCommands);
+      }
+      return step;
     },
     RejectedFiles: ($, { files, reason }) => {
       if (files.length === 0) {
