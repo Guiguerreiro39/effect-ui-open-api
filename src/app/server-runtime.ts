@@ -69,7 +69,7 @@ export interface ProductionServerOptions {
 /**
  * Composes production routes in strict 5-tier precedence (`ADR-0006`):
  * 1. `GET /health`
- * 2. `/otlp` (`OtlpProxy` wired in Ticket #27, untraced)
+ * 2. `/otlp` (conditional `OtlpProxy`, `1 MiB` cap, untraced)
  * 3. `/assets` immutable static assets (`public, max-age=31536000, immutable`)
  * 4. `/api`, `/api/*`, `/_storage`, `/_storage/*` unbuffered reverse proxy
  * 5. `GET *` root static fallback (`no-cache`) -> per-request SSR

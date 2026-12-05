@@ -1,11 +1,13 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { logExpectedDomainError } from "#shared/observability/error-reporting";
 import {
   type AnyApiError,
   normalizeClientFailure,
@@ -145,6 +147,9 @@ function executeAuthRequest<A>(
 
     if (response.status < 200 || response.status >= 300) {
       const apiError = yield* normalizeHttpResponseError(response);
+      if (ErrorReporter.isIgnored(apiError)) {
+        yield* logExpectedDomainError(apiError, { operation: operationPath });
+      }
       return yield* Effect.fail(apiError);
     }
 

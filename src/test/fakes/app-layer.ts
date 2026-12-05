@@ -29,6 +29,12 @@ import {
   type TestHttpRouteRule,
   type TestHttpRoutes,
 } from "./http.ts";
+import {
+  makeTestErrorReporter,
+  makeTestSessionTelemetry,
+  type TestErrorReporterHandle,
+  type TestSessionTelemetryHandle,
+} from "./observability.ts";
 import { makeTestUploadTransport, type TestUploadTransportHandle } from "./upload.ts";
 
 export interface TestSessionOverrides {
@@ -176,6 +182,8 @@ export interface AppTestLayerOptions {
   readonly httpClient?: TestHttpClientHandle | undefined;
   readonly uploadTransport?: TestUploadTransportHandle | undefined;
   readonly browserDownload?: TestBrowserDownloadHandle | undefined;
+  readonly errorReporter?: TestErrorReporterHandle | undefined;
+  readonly sessionTelemetry?: TestSessionTelemetryHandle | undefined;
   readonly onUnauthorized?: UnauthorizedHandlerShape["onUnauthorized"] | undefined;
   readonly flush?: TestHost.Flush | undefined;
 }
@@ -210,6 +218,8 @@ export function makeAppServicesLayer(options: Omit<AppTestLayerOptions, "flush">
   const authSessionQueryLayer = AuthSessionQuery.layer.pipe(Layer.provide(authClientLayer));
   const uploadTransport = options.uploadTransport ?? makeTestUploadTransport({ mode: "auto" });
   const browserDownload = options.browserDownload ?? makeTestBrowserDownload();
+  const errorReporter = options.errorReporter ?? makeTestErrorReporter();
+  const sessionTelemetry = options.sessionTelemetry ?? makeTestSessionTelemetry();
 
   return Layer.mergeAll(
     Router.memory({ routes: AppRoute, url: options.url ?? "/" }),
@@ -229,6 +239,8 @@ export function makeAppServicesLayer(options: Omit<AppTestLayerOptions, "flush">
     uploadTransport.layer,
     UploadFileRegistry.layer,
     browserDownload.layer,
+    errorReporter.layer,
+    sessionTelemetry.layer,
   );
 }
 

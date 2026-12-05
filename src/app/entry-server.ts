@@ -2,6 +2,7 @@ import * as HtmlServer from "@effect/ui/html/HtmlServer";
 import * as Router from "@effect/ui/Router";
 import { Toaster } from "@effect/ui-kit/Toaster";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
@@ -12,6 +13,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { App } from "#app/app";
+import { makeOtlpProxyRoutes } from "#app/otlp-proxy";
 import { makeReverseProxyRoutes } from "#app/reverse-proxy";
 import { AuthClient, type AuthEnvelope } from "#shared/api/auth-client";
 import { AuthSessionQuery } from "#shared/api/auth-session-query";
@@ -24,11 +26,19 @@ import { Authorization } from "#shared/auth/rbac";
 import { ServerConfig } from "#shared/config/server";
 import { BrowserDownload } from "#shared/lib/browser-download";
 import { ThemeStorage } from "#shared/lib/theme";
+import { queryProblemsLoggerLayer, reportSsrFailures } from "#shared/observability/error-reporting";
+import { recordSsrMetrics } from "#shared/observability/metrics";
+import { SessionTelemetry } from "#shared/observability/telemetry-user";
 import { guardRoute, isProtectedRoute } from "#shared/routing/guards";
 import { AppRoute } from "#shared/routing/routes";
 
 export interface AppServerRouterOptions {
   readonly renderDocument: (rendered: HtmlServer.Rendered<unknown>) => string;
+  readonly renderTree?:
+    | ((options: {
+        readonly budget: `${number} millis`;
+      }) => Effect.Effect<HtmlServer.Rendered<unknown>, never, Router.Router>)
+    | undefined;
   readonly tryStaticFile?:
     | ((
         request: HttpServerRequest.HttpServerRequest,
@@ -54,14 +64,28 @@ function renderSsrResponse(
   budgetMs: number,
   serverConfigLayer: Layer.Layer<ServerConfig>,
   sharedHttpClientLayer: Layer.Layer<HttpClient.HttpClient>,
+  renderTree?: AppServerRouterOptions["renderTree"],
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> {
   return Effect.gen(function* () {
+    const startMs = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+    const finishSsrMetrics = (routeTag: string, status: number) =>
+      Effect.clockWith((clock) => clock.currentTimeMillis).pipe(
+        Effect.flatMap((endMs) =>
+          recordSsrMetrics({
+            route: routeTag,
+            status,
+            durationMs: Math.max(0, endMs - startMs),
+          }),
+        ),
+      );
+
     const requestId = resolveRequestId(request);
     const resolvedOption = AppRoute.resolve(request.url);
 
     if (Option.isSome(resolvedOption)) {
       const resolved = resolvedOption.value;
       if (resolved.invalid.length > 0) {
+        yield* finishSsrMetrics(resolved.route._tag, 302);
         return HttpServerResponse.redirect(AppRoute.print(resolved.route), {
           status: 302,
           headers: {
@@ -71,6 +95,7 @@ function renderSsrResponse(
         });
       }
       if (resolved.redirected) {
+        yield* finishSsrMetrics(resolved.route._tag, 301);
         return HttpServerResponse.redirect(AppRoute.print(resolved.route), {
           status: 301,
           headers: {
@@ -104,6 +129,13 @@ function renderSsrResponse(
     let initialSession: AuthEnvelope | null;
     if (Exit.isFailure(sessionExit)) {
       if (isProtectedRoute(resolvedRoute)) {
+        yield* ErrorReporter.report(sessionExit.cause).pipe(
+          Effect.annotateLogs({
+            "ssr.route": resolvedRoute._tag,
+            requestId,
+          }),
+        );
+        yield* finishSsrMetrics(resolvedRoute._tag, 503);
         return HttpServerResponse.text("Authentication service temporarily unavailable.", {
           status: 503,
           contentType: "text/plain; charset=utf-8",
@@ -120,6 +152,7 @@ function renderSsrResponse(
 
     const guardDecision = guardRoute(resolvedRoute, initialSession);
     if (guardDecision._tag === "Redirect") {
+      yield* finishSsrMetrics(resolvedRoute._tag, 302);
       return HttpServerResponse.redirect(AppRoute.print(guardDecision.to), {
         status: 302,
         headers: {
@@ -143,6 +176,8 @@ function renderSsrResponse(
       ThemeStorage.layerServer,
       Toaster.layer,
       UnauthorizedHandler.layerNoop,
+      SessionTelemetry.layerNoop,
+      queryProblemsLoggerLayer,
       perRequestApiHttpLayer,
       perRequestApiClientLayer,
       perRequestAuthClientLayer,
@@ -153,13 +188,23 @@ function renderSsrResponse(
       BrowserDownload.layerServer,
     );
 
-    const rendered = yield* HtmlServer.renderToHtml(App, Router.props(AppRoute), {
-      budget: `${budgetMs} millis`,
-      includeProps: true,
-    }).pipe(Effect.provide(perRequestLayer));
+    const budget: `${number} millis` = `${budgetMs} millis`;
+    const rendered = yield* (
+      renderTree !== undefined
+        ? renderTree({ budget })
+        : HtmlServer.renderToHtml(App, Router.props(AppRoute), {
+            budget,
+            includeProps: true,
+          })
+    ).pipe(Effect.provide(perRequestLayer));
 
     const hasFailures = rendered.failures.length > 0;
+    if (hasFailures) {
+      yield* reportSsrFailures(rendered.failures, requestId);
+    }
+
     const status = hasFailures ? 500 : isNotFound ? 404 : 200;
+    yield* finishSsrMetrics(resolvedRoute._tag, status);
     const html = renderDocument(rendered);
 
     return HttpServerResponse.text(html, {
@@ -197,6 +242,7 @@ export function makeAppServerRouter(options: AppServerRouterOptions) {
     ),
   );
 
+  const otlpProxyRoutes = makeOtlpProxyRoutes();
   const reverseProxyRoutes = makeReverseProxyRoutes();
 
   const ssrFallbackRoute = Layer.unwrap(
@@ -228,11 +274,18 @@ export function makeAppServerRouter(options: AppServerRouterOptions) {
             config.ssrRenderBudgetMs,
             serverConfigLayer,
             sharedHttpClientLayer,
+            options.renderTree,
           );
         }),
       );
     }),
   );
 
-  return Layer.mergeAll(tracerDisabledLayer, healthRoute, reverseProxyRoutes, ssrFallbackRoute);
+  return Layer.mergeAll(
+    tracerDisabledLayer,
+    healthRoute,
+    otlpProxyRoutes,
+    reverseProxyRoutes,
+    ssrFallbackRoute,
+  );
 }

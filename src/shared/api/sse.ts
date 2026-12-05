@@ -19,6 +19,10 @@ import {
 } from "#shared/api/errors";
 import { ApiHttpClient } from "#shared/api/http-client";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
+import {
+  logExpectedDomainError,
+  reportDomainOrDefectError,
+} from "#shared/observability/error-reporting";
 
 export const DEFAULT_SSE_HEARTBEAT_TIMEOUT: Duration.Duration = Duration.seconds(45);
 export const SSE_BACKOFF_BASE: Duration.Duration = Duration.seconds(1);
@@ -358,6 +362,7 @@ export function createResilientSseStream(
             const error = exit.failure;
 
             if (error._tag === "UnauthorizedError") {
+              yield* logExpectedDomainError(error, { operation: `SSE ${options.path}` });
               yield* unauthorizedHandler.onUnauthorized(error);
               yield* emit({ _tag: "FatalError", error });
               yield* Queue.end(outQueue);
@@ -371,6 +376,7 @@ export function createResilientSseStream(
                 error._tag === "SseHeartbeatTimeoutError"
                   ? new UnknownError({ message: error.message, cause: error })
                   : error;
+              yield* reportDomainOrDefectError(fatalError, { operation: `SSE ${options.path}` });
               yield* emit({ _tag: "FatalError", error: fatalError });
               yield* Queue.end(outQueue);
               return;

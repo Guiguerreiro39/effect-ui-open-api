@@ -10,6 +10,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpServer from "effect/http/HttpServer";
 import * as Layer from "effect/Layer";
+import * as Tracer from "effect/Tracer";
 import { makeProductionHttpServerLayer } from "#app/server-runtime";
 import { ServerConfig } from "#shared/config/server";
 
@@ -318,6 +319,153 @@ describe("app/server production NodeHttpServer wire contract", () => {
           const ssrNotFound = yield* Effect.promise(() => fetch(`${serverUrl}/no-such-route`));
           expect(ssrNotFound.status).toBe(404);
           expect(ssrNotFound.headers.get("content-type")).toContain("text/html");
+
+          // 10. Unconfigured /otlp proxy returns 404
+          const unconfiguredOtlp = yield* Effect.promise(() =>
+            fetch(`${serverUrl}/otlp/v1/traces`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ resourceSpans: [] }),
+            }),
+          );
+          expect(unconfiguredOtlp.status).toBe(404);
+        }),
+      ),
+  );
+
+  it.live(
+    "mounts /otlp OtlpProxy when OTEL_EXPORTER_OTLP_ENDPOINT is configured (1 MiB cap, 413, 415, server headers, untraced alongside /health)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const clientFixture = yield* Effect.acquireRelease(
+            Effect.sync(() => createTempClientDir()),
+            (fixture) => Effect.sync(() => fixture.cleanup()),
+          );
+
+          const collectorReceived: Array<{
+            readonly url: string;
+            readonly headers: Record<string, string | string[] | undefined>;
+            readonly body: string;
+          }> = [];
+
+          const collector = yield* Effect.acquireRelease(
+            Effect.promise(
+              () =>
+                new Promise<{ readonly baseUrl: string; readonly close: () => Promise<void> }>(
+                  (resolvePromise, rejectPromise) => {
+                    const server = createServer((req, res) => {
+                      const chunks: Array<Buffer> = [];
+                      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+                      req.on("end", () => {
+                        collectorReceived.push({
+                          url: req.url ?? "",
+                          headers: req.headers,
+                          body: Buffer.concat(chunks).toString("utf8"),
+                        });
+                        res.writeHead(200, { "content-type": "application/json" });
+                        res.end(JSON.stringify({ partialSuccess: {} }));
+                      });
+                    });
+                    server.on("error", rejectPromise);
+                    server.listen(0, "127.0.0.1", () => {
+                      const address = server.address() as AddressInfo;
+                      resolvePromise({
+                        baseUrl: `http://127.0.0.1:${address.port}`,
+                        close: () => new Promise<void>((done) => server.close(() => done())),
+                      });
+                    });
+                  },
+                ),
+            ),
+            (fixture) => Effect.promise(() => fixture.close()),
+          );
+
+          // Recording Tracer to assert /health and /otlp/* produce ZERO server spans
+          const recordedSpanNames: Array<string> = [];
+          const recordingTracerLayer = Layer.effect(
+            Tracer.Tracer,
+            Effect.map(Tracer.Tracer, (parent) =>
+              Tracer.make({
+                span: (options) => {
+                  recordedSpanNames.push(options.name);
+                  return parent.span(options);
+                },
+                context: parent.context,
+              }),
+            ),
+          );
+
+          const serverLayer = makeProductionHttpServerLayer({
+            clientDir: clientFixture.dir,
+            host: "127.0.0.1",
+            port: 0,
+          }).pipe(
+            Layer.provide(
+              ServerConfig.layerFromRecord({
+                HOST: "127.0.0.1",
+                OTEL_EXPORTER_OTLP_ENDPOINT: collector.baseUrl,
+                OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer%20server-only-token",
+              }),
+            ),
+            Layer.provide(NodeHttpClient.layerUndici),
+            Layer.provide(NodeHttpServer.layerHttpServices),
+            Layer.provide(recordingTracerLayer),
+          );
+
+          const serverContext = yield* Layer.build(serverLayer);
+          const httpServer = Context.get(serverContext, HttpServer.HttpServer);
+          const address = httpServer.address;
+          const port =
+            address._tag === "InetAddressV4" || address._tag === "InetAddressV6" ? address.port : 0;
+          const serverUrl = `http://127.0.0.1:${port}`;
+
+          // 1. Valid application/json POST /otlp/v1/traces forwards with server-side auth header
+          const payload = JSON.stringify({ resourceSpans: [{ scopeSpans: [] }] });
+          const okRes = yield* Effect.promise(() =>
+            fetch(`${serverUrl}/otlp/v1/traces`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: "Bearer client-spoofed-must-be-ignored",
+              },
+              body: payload,
+            }),
+          );
+          expect(okRes.status).toBe(200);
+          expect(collectorReceived).toHaveLength(1);
+          expect(collectorReceived[0]?.url).toBe("/v1/traces");
+          expect(collectorReceived[0]?.body).toBe(payload);
+          expect(collectorReceived[0]?.headers.authorization).toBe("Bearer server-only-token");
+
+          // 2. Unsupported media type -> 415
+          const unsupportedRes = yield* Effect.promise(() =>
+            fetch(`${serverUrl}/otlp/v1/logs`, {
+              method: "POST",
+              headers: { "content-type": "text/plain" },
+              body: "not-otlp",
+            }),
+          );
+          expect(unsupportedRes.status).toBe(415);
+
+          // 3. Body exceeding 1 MiB (1_048_577 bytes) -> 413
+          const oversizedBody = "a".repeat(1024 * 1024 + 1);
+          const tooLargeRes = yield* Effect.promise(() =>
+            fetch(`${serverUrl}/otlp/v1/metrics`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: oversizedBody,
+            }),
+          );
+          expect(tooLargeRes.status).toBe(413);
+
+          // 4. Verify /health and /otlp/* generated ZERO server spans (no infinite span loops)
+          const healthRes = yield* Effect.promise(() => fetch(`${serverUrl}/health`));
+          expect(healthRes.status).toBe(200);
+          expect(
+            recordedSpanNames.filter((name) => name.includes("/otlp") || name.includes("/health")),
+          ).toEqual([]);
+          expect(recordedSpanNames).toEqual([]);
         }),
       ),
   );

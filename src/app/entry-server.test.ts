@@ -1,10 +1,20 @@
+import * as Html from "@effect/ui/html/Html";
 import * as HtmlServer from "@effect/ui/html/HtmlServer";
+import * as Router from "@effect/ui/Router";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
+import * as Metric from "effect/Metric";
+import * as Schema from "effect/Schema";
+import { AppProps } from "#app/app";
 import { makeAppServerRouter } from "#app/entry-server";
 import { ServerConfig } from "#shared/config/server";
+import {
+  SSR_RENDER_DURATION_METRIC_NAME,
+  SSR_RESPONSE_STATUS_METRIC_NAME,
+} from "#shared/observability/metrics";
+import { AppRoute } from "#shared/routing/routes";
 import { TEST_USER_SESSION } from "#test/fakes/app-layer";
 import {
   jsonResponse,
@@ -12,6 +22,7 @@ import {
   type TestHttpRoutes,
   transportError,
 } from "#test/fakes/http";
+import { makeTestErrorReporter } from "#test/fakes/observability";
 
 const TEST_HTML_TEMPLATE = `<!doctype html>
 <html lang="en">
@@ -198,6 +209,95 @@ describe("makeAppServerRouter (SSR pre-render auth guards & status contracts)", 
           expect(loginRes.status).toBe(200);
           const loginHtml = yield* Effect.promise(() => loginRes.text());
           expect(loginHtml).toContain("Sign in to your workspace");
+        } finally {
+          yield* Effect.promise(() => dispose());
+        }
+      }),
+  );
+
+  it.live(
+    "returns HTTP 500 and reports to ErrorReporter whenever rendered.failures.length > 0, and records SSR histograms",
+    () =>
+      Effect.gen(function* () {
+        const errorReporter = makeTestErrorReporter({ mergeWithExisting: false });
+        const CrashingSsrChild = Html.component({
+          name: "CrashingSsrChild",
+          model: Schema.Null,
+          message: Schema.Never,
+        }).make({
+          init: () => {
+            throw new Error("SSR defect inside child init");
+          },
+          update: ($) => $.model,
+          view: (h) => h.div.children("never"),
+        });
+
+        const CrashingSsrApp = Html.component({
+          name: "CrashingSsrApp",
+          props: AppProps,
+          model: Schema.Null,
+          message: Schema.Never,
+        }).make({
+          init: () => null,
+          update: ($) => $.model,
+          view: (h) =>
+            h.div.children(
+              CrashingSsrChild(h, {
+                fallback: () => h.div.children("Degraded SSR shell"),
+              }),
+            ),
+        });
+
+        const fakeHttp = makeTestHttpClient({
+          "GET /api/auth/get-session": () => jsonResponse(null),
+        });
+        const routerLayer = makeAppServerRouter({
+          renderDocument: (rendered) => HtmlServer.document(TEST_HTML_TEMPLATE, rendered),
+          renderTree: ({ budget }) =>
+            HtmlServer.renderToHtml(CrashingSsrApp, Router.props(AppRoute), {
+              budget,
+              includeProps: true,
+            }),
+        }).pipe(
+          Layer.provideMerge(errorReporter.layer),
+          Layer.provide(ServerConfig.layerFromRecord({})),
+          Layer.provide(fakeHttp.httpClientLayer),
+        );
+        const { handler, dispose } = HttpRouter.toWebHandler(routerLayer);
+
+        try {
+          const res = yield* Effect.promise(() =>
+            handler(
+              new Request("http://localhost:3000/showcase", {
+                headers: { "x-request-id": "req-ssr-500" },
+              }),
+            ),
+          );
+          expect(res.status).toBe(500);
+          expect(res.headers.get("content-type")).toContain("text/html");
+          expect(res.headers.get("x-request-id")).toBe("req-ssr-500");
+
+          const reports = errorReporter.reports();
+          expect(reports.length).toBeGreaterThanOrEqual(1);
+          expect(
+            reports.some((r) => r.error.message.includes("SSR defect inside child init")),
+          ).toBe(true);
+
+          const snapshots = yield* Metric.snapshot;
+          const durationMetric = snapshots.find(
+            (s) =>
+              s.id === SSR_RENDER_DURATION_METRIC_NAME &&
+              s.attributes?.route === "Showcase" &&
+              s.attributes?.status === "500",
+          );
+          const statusMetric = snapshots.find(
+            (s) =>
+              s.id === SSR_RESPONSE_STATUS_METRIC_NAME &&
+              s.attributes?.route === "Showcase" &&
+              s.attributes?.status === "500",
+          );
+          expect(durationMetric).toBeDefined();
+          expect(statusMetric).toBeDefined();
         } finally {
           yield* Effect.promise(() => dispose());
         }

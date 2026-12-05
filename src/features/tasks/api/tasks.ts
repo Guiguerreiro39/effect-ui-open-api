@@ -3,9 +3,11 @@ import * as Component from "@effect/ui/Component";
 import * as Query from "@effect/ui/Query";
 import * as Subscription from "@effect/ui/Subscription";
 import { Toaster } from "@effect/ui-kit/Toaster";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import type * as Sse from "effect/encoding/Sse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -170,7 +172,13 @@ function decodeTasksSseEvent(
           cause,
         });
         return Effect.as(
-          Effect.logError(decodeError),
+          Effect.all([
+            ErrorReporter.report(Cause.fail(decodeError)),
+            Effect.logError(
+              `SSE frame schema decode failed (${decodeError.path})`,
+              Cause.fail(decodeError),
+            ),
+          ]),
           Option.some<TasksLiveEvent>({
             _tag: "StreamWarning",
             code: "SCHEMA_DECODE_ERROR",

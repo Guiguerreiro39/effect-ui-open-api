@@ -5,6 +5,7 @@ import * as Subscription from "@effect/ui/Subscription";
 import * as UiSchema from "@effect/ui/UiSchema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -12,6 +13,7 @@ import { AuthUserSchema, NullableAuthEnvelopeSchema } from "#shared/api/auth-cli
 import { AuthSessionQuery } from "#shared/api/auth-session-query";
 import { AuthSessionTag, UserScopedTag } from "#shared/api/query-tags";
 import { UnauthorizedHandler } from "#shared/api/unauthorized-handler";
+import { SessionTelemetry, toTelemetryUser } from "#shared/observability/telemetry-user";
 
 export const SessionStatusSchema = Schema.Literals(["loading", "authenticated", "unauthenticated"]);
 export type SessionStatus = typeof SessionStatusSchema.Type;
@@ -99,6 +101,30 @@ const unauthorizedEventsSubscription = Subscription.make(
     ),
   ),
 );
+
+function syncSessionTelemetrySubscription(
+  model: SessionProviderModel,
+): Subscription.Subscription<SessionProviderMessage> | undefined {
+  if (model.status === "loading") {
+    return undefined;
+  }
+  const telemetryUser = toTelemetryUser(model.session?.user);
+  const key =
+    telemetryUser === null
+      ? "shared/auth/session-telemetry:anon"
+      : `shared/auth/session-telemetry:${telemetryUser.id}:${telemetryUser.role}`;
+
+  return Subscription.make(
+    key,
+    Stream.fromEffect(
+      Effect.serviceOption(SessionTelemetry).pipe(
+        Effect.flatMap((maybeTelemetry) =>
+          Option.isSome(maybeTelemetry) ? maybeTelemetry.value.setUser(telemetryUser) : Effect.void,
+        ),
+      ),
+    ).pipe(Stream.drain),
+  );
+}
 
 const sessionProviderQueries = {
   session: {
@@ -222,7 +248,12 @@ const sessionProviderConfig = {
       }),
     CompletedPurgeUserQueries: ($: SessionProviderUpdate) => $.model,
   },
-  subscriptions: () => [unauthorizedEventsSubscription],
+  subscriptions: ({ model }: { readonly model: SessionProviderModel }) => {
+    const telemetrySub = syncSessionTelemetrySubscription(model);
+    return telemetrySub !== undefined
+      ? [unauthorizedEventsSubscription, telemetrySub]
+      : [unauthorizedEventsSubscription];
+  },
 };
 
 /**

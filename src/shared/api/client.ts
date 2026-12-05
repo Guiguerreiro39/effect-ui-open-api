@@ -1,7 +1,9 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import { logExpectedDomainError } from "#shared/observability/error-reporting";
 import { type AnyApiError, type MapOpenApiError, normalizeClientFailure } from "./errors.ts";
 import {
   type CompleteFileUpload200,
@@ -59,12 +61,16 @@ function wrapApiEffect<A, E>(
     Effect.catch((rawError) =>
       Effect.flatMap(normalizeClientFailure(rawError, operationPath), (normalized) => {
         const mapped = normalized as MapOpenApiError<E>;
+        const logStep = ErrorReporter.isIgnored(normalized)
+          ? logExpectedDomainError(normalized, { operation: operationPath })
+          : Effect.void;
         if (normalized._tag === "UnauthorizedError") {
-          return Effect.flatMap(unauthorizedHandler.onUnauthorized(normalized), () =>
-            Effect.fail(mapped),
+          return logStep.pipe(
+            Effect.flatMap(() => unauthorizedHandler.onUnauthorized(normalized)),
+            Effect.flatMap(() => Effect.fail(mapped)),
           );
         }
-        return Effect.fail(mapped);
+        return Effect.flatMap(logStep, () => Effect.fail(mapped));
       }),
     ),
   );
@@ -80,12 +86,18 @@ function wrapApiStream<A, E>(
       Stream.unwrap(
         Effect.map(normalizeClientFailure(rawError, operationPath), (normalized: AnyApiError) => {
           const mapped = normalized as MapOpenApiError<E>;
+          const logStep = ErrorReporter.isIgnored(normalized)
+            ? logExpectedDomainError(normalized, { operation: operationPath })
+            : Effect.void;
           if (normalized._tag === "UnauthorizedError") {
             return Stream.unwrap(
-              Effect.as(unauthorizedHandler.onUnauthorized(normalized), Stream.fail(mapped)),
+              logStep.pipe(
+                Effect.flatMap(() => unauthorizedHandler.onUnauthorized(normalized)),
+                Effect.as(Stream.fail(mapped)),
+              ),
             );
           }
-          return Stream.fail(mapped);
+          return Stream.unwrap(Effect.as(logStep, Stream.fail(mapped)));
         }),
       ),
     ),

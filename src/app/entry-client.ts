@@ -6,6 +6,7 @@ import * as Router from "@effect/ui/Router";
 import { Toaster } from "@effect/ui-kit/Toaster";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { App } from "#app/app";
 import { AuthClient } from "#shared/api/auth-client";
 import { AuthSessionQuery } from "#shared/api/auth-session-query";
@@ -18,6 +19,15 @@ import { Authorization } from "#shared/auth/rbac";
 import { ClientConfig } from "#shared/config/client";
 import { BrowserDownload } from "#shared/lib/browser-download";
 import { ThemeStorage } from "#shared/lib/theme";
+import {
+  browserErrorListenersLayer,
+  consoleErrorReporterLayer,
+  effectUiCrashLoggerLayer,
+  queryProblemsLoggerLayer,
+} from "#shared/observability/error-reporting";
+import { slowPhasesMetricsLayer } from "#shared/observability/metrics";
+import { makeBrowserOtlpLayer } from "#shared/observability/otlp";
+import { SessionTelemetry } from "#shared/observability/telemetry-user";
 import { AppRoute } from "#shared/routing/routes";
 
 function readDehydratedState(): Renderer.State | undefined {
@@ -33,6 +43,8 @@ function readDehydratedState(): Renderer.State | undefined {
 }
 
 const ClientConfigLive = ClientConfig.layerBrowser.pipe(Layer.orDie);
+const RouterLive = BrowserRouter.layer({ routes: AppRoute });
+const SessionTelemetryLive = SessionTelemetry.live;
 const UnauthorizedHandlerLive = UnauthorizedHandler.live;
 const ApiHttpClientLive = ApiHttpClient.layerBrowser.pipe(Layer.provide(ClientConfigLive));
 const ApiClientLive = ApiClient.layer.pipe(
@@ -46,11 +58,55 @@ const UploadTransportLive = UploadTransport.layerBrowser.pipe(
   Layer.provide(UnauthorizedHandlerLive),
 );
 
-const BrowserCompositionRoot = Layer.mergeAll(
-  BrowserRouter.layer({ routes: AppRoute }),
+const Tier1ObservabilityLive = Layer.mergeAll(
+  makeBrowserOtlpLayer().pipe(Layer.provide(ClientConfigLive)),
+  effectUiCrashLoggerLayer,
+  queryProblemsLoggerLayer,
+  slowPhasesMetricsLayer,
+);
+
+const Tier2ObservabilityLive: Layer.Layer<
+  never,
+  never,
+  ClientConfig | SessionTelemetry | Router.Router
+> = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ClientConfig;
+    const hasSentry = Option.isSome(config.sentryDsn);
+    const hasDatadog = Option.isSome(config.ddClientToken);
+
+    if (!hasSentry && !hasDatadog) {
+      return consoleErrorReporterLayer();
+    }
+
+    const adapterLayers: Array<
+      Layer.Layer<never, never, ClientConfig | SessionTelemetry | Router.Router>
+    > = [];
+
+    if (hasSentry) {
+      const sentryModule = yield* Effect.promise(
+        () => import("#shared/observability/sentry-adapter"),
+      );
+      adapterLayers.push(sentryModule.makeSentryBrowserLayer());
+    }
+
+    if (hasDatadog) {
+      const datadogModule = yield* Effect.promise(
+        () => import("#shared/observability/datadog-adapter"),
+      );
+      adapterLayers.push(datadogModule.makeDatadogBrowserLayer());
+    }
+
+    return adapterLayers.reduce((acc, next) => Layer.mergeAll(acc, next));
+  }),
+);
+
+const BaseBrowserLayer = Layer.mergeAll(
+  RouterLive,
   ThemeStorage.layerBrowser,
   Toaster.layer,
   ClientConfigLive,
+  SessionTelemetryLive,
   UnauthorizedHandlerLive,
   ApiHttpClientLive,
   ApiClientLive,
@@ -60,6 +116,12 @@ const BrowserCompositionRoot = Layer.mergeAll(
   UploadTransportLive,
   UploadFileRegistry.layer,
   BrowserDownload.layerBrowser,
+  Tier1ObservabilityLive,
+);
+
+const BrowserCompositionRoot = browserErrorListenersLayer.pipe(
+  Layer.provideMerge(Tier2ObservabilityLive),
+  Layer.provideMerge(BaseBrowserLayer),
 );
 
 const program = Effect.gen(function* () {
