@@ -44,6 +44,10 @@ _Avoid_: Polling query, websocket channel, raw event stream
 A three-step file transfer workflow in which the API issues a temporary signed storage URL for a pending file record, the client uploads raw bytes directly to object storage without API credentials, and the API verifies the stored object before promoting it to ready.
 _Avoid_: Two-step upload, chunked upload, direct S3 upload
 
+**Contract Dump**:
+A port-free OpenAPI specification export produced by `hono-open-api`'s `openapi:dump` command and consumed by `pnpm sync:openapi:dump` (`scripts/sync-openapi-dump.sh`) to atomically update `./openapi.json` and regenerate the typed Effect `HttpClient` without starting a live backend server.
+_Avoid_: Live schema scrape, manual spec copy, mock OpenAPI spec
+
 ### Design System & UI
 
 **Design Token**:

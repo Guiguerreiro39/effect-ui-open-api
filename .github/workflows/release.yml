@@ -92,3 +92,13 @@ jobs:
           subject-name: ${{ steps.repo-slug.outputs.image }}
           subject-digest: ${{ steps.build-push.outputs.digest }}
           push-to-registry: true
+
+  deploy-coolify:
+    name: Deploy to Coolify (Opt-In)
+    needs: [release, publish-container]
+    if: ${{ needs.release.outputs.release_created == 'true' }}
+    uses: ./.github/workflows/deploy-coolify.yml
+    with:
+      tag: ${{ needs.release.outputs.tag_name }}
+      force: false
+    secrets: inherit

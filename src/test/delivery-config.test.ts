@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { CLIENT_ENV_KEYS } from "#shared/config/client";
@@ -164,6 +164,83 @@ describe("Ticket #33 strict Biome CI, Node 24 pinning, Coding Standards, and age
 
     const glossary = readRepoFile("GLOSSARY.md");
     expect(glossary).toContain("**Coding Standards**:");
+    expect(glossary).toContain("**FSD Layer**:");
+  });
+});
+
+describe("Ticket #36 port-free Contract Dump sync, opt-in Coolify deploy, and docs contracts", () => {
+  it("exposes sync:openapi:dump in package.json backed by executable scripts/sync-openapi-dump.sh", () => {
+    const pkg = JSON.parse(readRepoFile("package.json")) as {
+      readonly scripts: Readonly<Record<string, string>>;
+    };
+    expect(pkg.scripts["sync:openapi:dump"]).toContain("scripts/sync-openapi-dump.sh");
+
+    const scriptPath = resolve(ROOT, "scripts/sync-openapi-dump.sh");
+    expect(existsSync(scriptPath), "Missing scripts/sync-openapi-dump.sh").toBe(true);
+    expect(() => accessSync(scriptPath, constants.X_OK)).not.toThrow();
+
+    const script = readRepoFile("scripts/sync-openapi-dump.sh");
+    expect(script).toContain("../hono-open-api");
+    expect(script).toContain("openapi:dump");
+    expect(script).toContain("generate:api");
+  });
+
+  it("provides an opt-in reusable Coolify deploy workflow chained from release.yml", () => {
+    const deployPath = ".github/workflows/deploy-coolify.yml";
+    expect(existsSync(resolve(ROOT, deployPath)), `Missing ${deployPath}`).toBe(true);
+
+    const deployWorkflow = readRepoFile(deployPath);
+    expect(deployWorkflow).toContain("workflow_call:");
+    expect(deployWorkflow).toContain("workflow_dispatch:");
+    expect(deployWorkflow).toMatch(/force:\s*\n[\s\S]*?type:\s*boolean/);
+    expect(deployWorkflow).toContain("COOLIFY_WEBHOOK_URL");
+    expect(deployWorkflow).toContain("COOLIFY_TOKEN");
+    expect(deployWorkflow).toContain("Authorization: Bearer");
+    expect(deployWorkflow).toContain("force=true");
+    expect(deployWorkflow).toContain("exit 0");
+    expect(deployWorkflow).toContain("exit 1");
+    expect(deployWorkflow).toMatch(/200|300/);
+    const runBlock = deployWorkflow.split("run: |")[1] ?? "";
+    expect(runBlock).not.toContain("${{ secrets.");
+
+    const releaseWorkflow = readRepoFile(".github/workflows/release.yml");
+    expect(releaseWorkflow).toContain("deploy-coolify:");
+    expect(releaseWorkflow).toMatch(/needs:\s*\[release,\s*publish-container\]/);
+    expect(releaseWorkflow).toContain("uses: ./.github/workflows/deploy-coolify.yml");
+    expect(releaseWorkflow).toContain("secrets: inherit");
+  });
+
+  it("documents Coolify Compose deployment, full-stack Compose + Playwright E2E, and defines Contract Dump in GLOSSARY.md", () => {
+    expect(existsSync(resolve(ROOT, "docs/deployment.md")), "Missing docs/deployment.md").toBe(
+      true,
+    );
+    expect(existsSync(resolve(ROOT, "docs/development.md")), "Missing docs/development.md").toBe(
+      true,
+    );
+
+    const deploymentDoc = readRepoFile("docs/deployment.md");
+    expect(deploymentDoc).toMatch(/coolify/i);
+    expect(deploymentDoc).toMatch(/docker compose|compose/i);
+    expect(deploymentDoc).toContain("COOLIFY_WEBHOOK_URL");
+    expect(deploymentDoc).toContain("COOLIFY_TOKEN");
+    expect(deploymentDoc).toContain("deploy-coolify.yml");
+    expect(deploymentDoc).toContain("force");
+    expect(deploymentDoc).toContain("/health");
+
+    const developmentDoc = readRepoFile("docs/development.md");
+    expect(developmentDoc).toContain("sync:openapi:dump");
+    expect(developmentDoc).toContain("API_DIR");
+    expect(developmentDoc).toContain("Contract Dump");
+    expect(developmentDoc).toMatch(/playwright/i);
+    expect(developmentDoc).toMatch(/compose/i);
+
+    const readme = readRepoFile("README.md");
+    expect(readme).toContain("docs/deployment.md");
+    expect(readme).toContain("docs/development.md");
+    expect(readme).toContain("sync:openapi:dump");
+
+    const glossary = readRepoFile("GLOSSARY.md");
+    expect(glossary).toContain("**Contract Dump**:");
     expect(glossary).toContain("**FSD Layer**:");
   });
 });
