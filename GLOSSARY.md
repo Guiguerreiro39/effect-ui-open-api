@@ -79,3 +79,7 @@ _Avoid_: Storybook story, mock fixture, preview stub
 **Coding Standards**:
 The repository's human-judgement review checklist (`CODING_STANDARDS.md`) capturing stateful TEA and Effect UI correctness rules—such as route/param identity transitions, deferred-mutation undo stores, modal and keyboard stacking, listbox pointer focus, and Effect stream or command cancellation—that automated linters cannot enforce.
 _Avoid_: Style guide, linter rules, formatting rules
+
+**Verification Harness**:
+The Bash 3.2-safe executable runtime verification script (`.agents/skills/verify-effect-ui-open-api/verify.sh`) exposing `launch`, `doctor`, `drive <feature>`, and `cleanup` across Stage A (`vite dev` + `@effect/ui-devtools` MCP) and Stage B (`node dist/server/index.js`), enforcing busy-port refusal, detached PID-group teardown, strictly read-only health probes, private cookie-jar isolation, timestamped evidence bundles, and zero `@effect/ui-devtools` bytes in production artifacts.
+_Avoid_: Smoke script, ad-hoc curl checklist, manual verification commands

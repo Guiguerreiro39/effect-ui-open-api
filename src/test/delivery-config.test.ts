@@ -265,3 +265,45 @@ describe("Ticket #36 port-free Contract Dump sync, opt-in Coolify deploy, and do
     expect(glossary).toContain("**FSD Layer**:");
   });
 });
+
+describe("Ticket #37 Verification Harness, ADR amendments, and Glossary contracts", () => {
+  it("wires executable verify.sh into verify-effect-ui-open-api SKILL.md", () => {
+    const scriptPath = resolve(ROOT, ".agents/skills/verify-effect-ui-open-api/verify.sh");
+    expect(existsSync(scriptPath), `Missing ${scriptPath}`).toBe(true);
+    expect(() => accessSync(scriptPath, constants.X_OK)).not.toThrow();
+
+    const skillMd = readRepoFile(".agents/skills/verify-effect-ui-open-api/SKILL.md");
+    expect(skillMd).toContain("verify.sh");
+    expect(skillMd).toContain("verify.sh launch");
+    expect(skillMd).toContain("verify.sh doctor");
+    expect(skillMd).toContain("verify.sh drive");
+    expect(skillMd).toContain("verify.sh cleanup");
+  });
+
+  it("amends ADR-0007 and ADR-0011 in place and defines Verification Harness in GLOSSARY.md", () => {
+    const adr0007 = readRepoFile(
+      "docs/adr/0007-boundary-only-test-harness-and-devtools-verification.md",
+    );
+    expect(adr0007).toContain("test:unit");
+    expect(adr0007).toContain("test:server");
+    expect(adr0007).toContain("Verification Harness");
+    expect(adr0007).toContain("verify.sh");
+
+    const adr0011 = readRepoFile(
+      "docs/adr/0011-static-guardrails-build-pipeline-and-runtime-verification.md",
+    );
+    expect(adr0011).toContain("--error-on-warnings");
+    expect(adr0011).toContain("CHANGELOG.md");
+    expect(adr0011).toContain(".node-version");
+    expect(adr0011).toContain('source("../")');
+    expect(adr0011).toContain("sync:openapi:dump");
+    expect(adr0011).toContain("Contract Dump");
+    expect(adr0011).toContain("deploy-coolify.yml");
+    expect(adr0011).toContain("Verification Harness");
+    expect(adr0011).toContain("verify.sh");
+
+    const glossary = readRepoFile("GLOSSARY.md");
+    expect(glossary).toContain("**Verification Harness**:");
+    expect(glossary).toContain("**FSD Layer**:");
+  });
+});
