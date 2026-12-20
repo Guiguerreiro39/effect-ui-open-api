@@ -16,6 +16,7 @@
       "!!src/shared/api/generated",
       "!!openapi.json",
       "!!tsconfig.tsbuildinfo",
+      "!!CHANGELOG.md",
       "!!**/*.md"
     ]
   },

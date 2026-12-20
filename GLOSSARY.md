@@ -71,3 +71,7 @@ _Avoid_: Mock suite, MSW setup, test stubs
 **Workbench Case**:
 A named, declarative component state fixture shared between automated integration tests and the interactive isolated component preview workbench.
 _Avoid_: Storybook story, mock fixture, preview stub
+
+**Coding Standards**:
+The repository's human-judgement review checklist (`CODING_STANDARDS.md`) capturing stateful TEA and Effect UI correctness rules—such as route/param identity transitions, deferred-mutation undo stores, modal and keyboard stacking, listbox pointer focus, and Effect stream or command cancellation—that automated linters cannot enforce.
+_Avoid_: Style guide, linter rules, formatting rules

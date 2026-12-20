@@ -27,7 +27,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: ".node-version"
           cache: pnpm
 
       - name: Install dependencies
@@ -43,7 +43,7 @@ jobs:
         run: pnpm typecheck
 
       - name: Lint & Format
-        run: pnpm biome ci .
+        run: pnpm biome ci --error-on-warnings .
 
       - name: Unit & Integration Tests
         run: pnpm test

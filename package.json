@@ -19,7 +19,7 @@
     "build": "vite build && vite build --ssr src/app/server.ts --outDir dist/server",
     "start": "node dist/server/index.js",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check .",
+    "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "test": "vitest run",
     "test:watch": "vitest",
