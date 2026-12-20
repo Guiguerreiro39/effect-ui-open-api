@@ -8,15 +8,31 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 VERIFY_ROOT="${VERIFY_ROOT:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
 
+ENV_WEB_HOST_SET=0
+if [ -n "${WEB_HOST+x}" ]; then ENV_WEB_HOST_SET=1; fi
+ENV_WEB_PORT_SET=0
+if [ -n "${WEB_PORT+x}" ]; then ENV_WEB_PORT_SET=1; fi
+ENV_DEVTOOLS_PORT_SET=0
+if [ -n "${DEVTOOLS_PORT+x}" ]; then ENV_DEVTOOLS_PORT_SET=1; fi
+ENV_API_URL_SET=0
+if [ -n "${API_URL+x}" ] || [ -n "${API_INTERNAL_URL+x}" ]; then ENV_API_URL_SET=1; fi
+
 WEB_HOST="${WEB_HOST:-127.0.0.1}"
 WEB_PORT="${WEB_PORT:-3000}"
-DEVTOOLS_HOST="${DEVTOOLS_HOST:-127.0.0.1}"
+# @effect/ui-devtools DevToolsServer listens strictly on loopback 127.0.0.1 (port only).
+DEVTOOLS_HOST="127.0.0.1"
 DEVTOOLS_PORT="${DEVTOOLS_PORT:-4774}"
 API_URL="${API_URL:-${API_INTERNAL_URL:-http://127.0.0.1:9999}}"
 VERIFY_REQUIRE_API="${VERIFY_REQUIRE_API:-0}"
 VERIFY_EVIDENCE_DIR="${VERIFY_EVIDENCE_DIR:-${VERIFY_ROOT}/.verification}"
 VERIFY_STATE_DIR="${VERIFY_STATE_DIR:-${VERIFY_EVIDENCE_DIR}/.state}"
 VERIFY_TIMEOUT_SECONDS="${VERIFY_TIMEOUT_SECONDS:-30}"
+
+# Drive-scoped context set inside cmd_drive before running probes.
+DRIVE_BUNDLE_DIR=""
+DRIVE_STAGE=""
+DRIVE_FEATURE=""
+DRIVE_WEB_URL=""
 
 usage() {
   cat <<'EOF'
@@ -35,8 +51,7 @@ Commands:
 Environment variables:
   WEB_HOST                Default: 127.0.0.1
   WEB_PORT                Default: 3000
-  DEVTOOLS_HOST           Default: 127.0.0.1
-  DEVTOOLS_PORT           Default: 4774
+  DEVTOOLS_PORT           Default: 4774 (always bound on loopback 127.0.0.1)
   API_URL                 Default: http://127.0.0.1:9999
   VERIFY_REQUIRE_API      Set to 1 to fail fast when API_URL/health is offline (Default: 0)
   VERIFY_EVIDENCE_DIR     Default: <repo>/.verification
@@ -68,6 +83,13 @@ ensure_private_state_dir() {
   fi
   chmod 600 "${VERIFY_STATE_DIR}/cookies.txt"
   umask "$old_umask"
+}
+
+curl_http_status() {
+  local code=""
+  code="$(curl -sS -w '%{http_code}' "$@" 2>/dev/null || true)"
+  code="$(printf '%s' "$code" | tr -d '\r\n')"
+  printf '%s' "${code:-000}"
 }
 
 spawn_detached() {
@@ -113,12 +135,200 @@ mcp_initialize_session() {
     | awk 'tolower($1)=="mcp-session-id:" && !found {gsub("\r",""); print $2; found=1}'
 }
 
+mcp_call_tool() {
+  local mcp_url="$1"
+  local session_id="$2"
+  local tool_name="$3"
+  local args_json="{}"
+  local req_id="${5:-2}"
+  if [ "$#" -ge 4 ] && [ -n "$4" ]; then
+    args_json="$4"
+  fi
+  curl -fsS --max-time 5 \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -H "Mcp-Session-Id: ${session_id}" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":${req_id},\"method\":\"tools/call\",\"params\":{\"name\":\"${tool_name}\",\"arguments\":${args_json}}}" \
+    "$mcp_url" 2>/dev/null
+}
+
+# Unified fail-closed Streamable HTTP SSE/JSON-RPC response parser.
+# Modes:
+#   validate     - exits 0 iff at least one valid non-error JSON-RPC result exists
+#   sessions     - validates envelope and prints extracted session IDs (one per line)
+#   check-counts - validates envelope, parses count payloads, and fails on any
+#                  non-zero Failed/LayerFailed/CommandDropped/SendDropped counter
+mcp_parse_response() {
+  local mode="$1"
+  local raw="$2"
+  node -e '
+const mode = process.argv[1];
+const raw = process.argv[2] || "";
+const trimmed = raw.trim();
+if (!trimmed) {
+  process.exit(1);
+}
+
+const ssePayloads = [];
+for (const line of raw.split(/\r?\n/)) {
+  if (line.startsWith("data:")) {
+    const payload = line.slice(5).trim();
+    if (payload) ssePayloads.push(payload);
+  }
+}
+const payloads = ssePayloads.length > 0 ? ssePayloads : [trimmed];
+const results = [];
+
+for (const payload of payloads) {
+  let obj;
+  try {
+    obj = JSON.parse(payload);
+  } catch {
+    process.exit(1);
+  }
+  if (!obj || typeof obj !== "object") {
+    process.exit(1);
+  }
+  if (obj.error !== undefined && obj.error !== null) {
+    process.exit(1);
+  }
+  if (obj.result !== undefined && obj.result !== null) {
+    if (typeof obj.result === "object" && obj.result.isError === true) {
+      process.exit(1);
+    }
+    results.push(obj.result);
+  }
+}
+
+if (results.length === 0) {
+  process.exit(1);
+}
+
+if (mode === "validate") {
+  process.exit(0);
+}
+
+const contentTexts = [];
+const structuredPayloads = [];
+for (const res of results) {
+  if (res && typeof res === "object") {
+    if (Array.isArray(res.content)) {
+      for (const item of res.content) {
+        if (item && typeof item.text === "string") {
+          contentTexts.push(item.text);
+        }
+      }
+    }
+    if (res.structuredContent && typeof res.structuredContent === "object") {
+      structuredPayloads.push(res.structuredContent);
+    }
+  }
+}
+
+if (mode === "sessions") {
+  const ids = new Set();
+  const extractFromValue = (val) => {
+    const list = Array.isArray(val)
+      ? val
+      : Array.isArray(val && val.result)
+        ? val.result
+        : Array.isArray(val && val.sessions)
+          ? val.sessions
+          : [];
+    for (const s of list) {
+      if (s && typeof s.id === "string") ids.add(s.id);
+      else if (s && typeof s.session === "string") ids.add(s.session);
+    }
+  };
+  for (const text of contentTexts) {
+    try {
+      extractFromValue(JSON.parse(text));
+    } catch {
+      process.exit(1);
+    }
+  }
+  for (const structured of structuredPayloads) {
+    extractFromValue(structured);
+  }
+  for (const id of ids) console.log(id);
+  process.exit(0);
+}
+
+if (mode === "check-counts") {
+  const forbidden = ["Failed", "LayerFailed", "CommandDropped", "SendDropped"];
+  const scan = (node) => {
+    if (!node || typeof node !== "object") return;
+    for (const key of Object.keys(node)) {
+      if (forbidden.includes(key) && typeof node[key] === "number" && node[key] > 0) {
+        process.exit(1);
+      }
+      scan(node[key]);
+    }
+  };
+  let checkedPayloads = 0;
+  for (const text of contentTexts) {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      process.exit(1);
+    }
+    if (!parsed || typeof parsed !== "object") {
+      process.exit(1);
+    }
+    checkedPayloads += 1;
+    scan(parsed);
+  }
+  for (const structured of structuredPayloads) {
+    checkedPayloads += 1;
+    scan(structured);
+  }
+  if (checkedPayloads === 0) {
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+process.exit(1);
+' "$mode" "$raw" 2>/dev/null
+}
+
 print_log_tail() {
   local log_file="$1"
   if [ -f "$log_file" ]; then
     echo "--- Last 40 lines of ${log_file} ---" >&2
     tail -n 40 "$log_file" >&2 || true
     echo "--- End of log tail ---" >&2
+  fi
+}
+
+read_stage_env_key() {
+  local key="$1"
+  if [ -f "${VERIFY_STATE_DIR}/stage.env" ]; then
+    awk -F= -v k="$key" '$1==k { sub(/^[^=]*=/, ""); print; exit }' "${VERIFY_STATE_DIR}/stage.env" 2>/dev/null || true
+  fi
+}
+
+apply_recorded_stage_defaults() {
+  local val=""
+  if [ ! -f "${VERIFY_STATE_DIR}/stage.env" ]; then
+    return 0
+  fi
+  if [ "$ENV_WEB_HOST_SET" -eq 0 ]; then
+    val="$(read_stage_env_key "WEB_HOST")"
+    if [ -n "$val" ]; then WEB_HOST="$val"; fi
+  fi
+  if [ "$ENV_WEB_PORT_SET" -eq 0 ]; then
+    val="$(read_stage_env_key "WEB_PORT")"
+    if [ -n "$val" ]; then WEB_PORT="$val"; fi
+  fi
+  if [ "$ENV_DEVTOOLS_PORT_SET" -eq 0 ]; then
+    val="$(read_stage_env_key "DEVTOOLS_PORT")"
+    if [ -n "$val" ]; then DEVTOOLS_PORT="$val"; fi
+  fi
+  if [ "$ENV_API_URL_SET" -eq 0 ]; then
+    val="$(read_stage_env_key "API_URL")"
+    if [ -n "$val" ]; then API_URL="$val"; fi
   fi
 }
 
@@ -188,7 +398,6 @@ cmd_launch() {
 VERIFY_ACTIVE_STAGE=${stage}
 WEB_HOST=${WEB_HOST}
 WEB_PORT=${WEB_PORT}
-DEVTOOLS_HOST=${DEVTOOLS_HOST}
 DEVTOOLS_PORT=${DEVTOOLS_PORT}
 API_URL=${API_URL}
 EOF
@@ -264,34 +473,11 @@ EOF
   return 1
 }
 
-read_recorded_stage() {
-  if [ -f "${VERIFY_STATE_DIR}/stage.env" ]; then
-    awk -F= '$1=="VERIFY_ACTIVE_STAGE" {print $2; exit}' "${VERIFY_STATE_DIR}/stage.env" 2>/dev/null || true
-  fi
-}
-
-mcp_call_tool() {
-  local mcp_url="$1"
-  local session_id="$2"
-  local tool_name="$3"
-  local args_json="{}"
-  local req_id="${5:-2}"
-  if [ "$#" -ge 4 ] && [ -n "$4" ]; then
-    args_json="$4"
-  fi
-  curl -fsS --max-time 5 \
-    -H 'Content-Type: application/json' \
-    -H 'Accept: application/json, text/event-stream' \
-    -H "Mcp-Session-Id: ${session_id}" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":${req_id},\"method\":\"tools/call\",\"params\":{\"name\":\"${tool_name}\",\"arguments\":${args_json}}}" \
-    "$mcp_url" 2>/dev/null
-}
-
 cmd_doctor() {
   local requested_stage="${1:-auto}"
   local stage="$requested_stage"
-  local web_url="http://${WEB_HOST}:${WEB_PORT}"
-  local mcp_url="http://${DEVTOOLS_HOST}:${DEVTOOLS_PORT}/mcp"
+  local web_url
+  local mcp_url
   local failures=0
   local recorded_pid=""
   local recorded_pgid=""
@@ -303,8 +489,12 @@ cmd_doctor() {
   local mcp_session
   local mcp_sessions_out
 
+  apply_recorded_stage_defaults
+  web_url="http://${WEB_HOST}:${WEB_PORT}"
+  mcp_url="http://${DEVTOOLS_HOST}:${DEVTOOLS_PORT}/mcp"
+
   if [ "$stage" = "auto" ]; then
-    stage="$(read_recorded_stage)"
+    stage="$(read_stage_env_key "VERIFY_ACTIVE_STAGE")"
     if [ -z "$stage" ]; then
       stage="stage-a"
     fi
@@ -360,25 +550,25 @@ cmd_doctor() {
   fi
 
   # 4. Backend API /health probe
-  api_code="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "${API_URL}/health" 2>/dev/null || true)"
+  api_code="$(curl_http_status --max-time 3 -o /dev/null "${API_URL}/health")"
   if [ "$api_code" = "200" ]; then
     echo "[PASS] API GET ${API_URL}/health: 200 ok"
   elif [ "$VERIFY_REQUIRE_API" = "1" ]; then
-    echo "[FAIL] API GET ${API_URL}/health: status=${api_code:-offline} (VERIFY_REQUIRE_API=1)" >&2
+    echo "[FAIL] API GET ${API_URL}/health: status=${api_code} (VERIFY_REQUIRE_API=1)" >&2
     failures=$((failures + 1))
   else
-    echo "[WARN] API GET ${API_URL}/health: offline (status=${api_code:-unreachable}); continuing because VERIFY_REQUIRE_API=0"
+    echo "[WARN] API GET ${API_URL}/health: offline (status=${api_code}); continuing because VERIFY_REQUIRE_API=0"
   fi
 
-  # 5. Stage A DevTools MCP probe (no Origin header)
+  # 5. Stage A DevTools MCP probe (no Origin header, fail-closed JSON-RPC validation)
   if [ "$stage" = "stage-a" ]; then
     mcp_session="$(mcp_initialize_session "$mcp_url" || true)"
     if [ -n "$mcp_session" ]; then
-      mcp_sessions_out="$(mcp_call_tool "$mcp_url" "$mcp_session" "list_sessions" "{}" 2 || true)"
-      if [ -n "$mcp_sessions_out" ]; then
+      if mcp_sessions_out="$(mcp_call_tool "$mcp_url" "$mcp_session" "list_sessions" "{}" 2)" \
+        && mcp_parse_response "validate" "$mcp_sessions_out"; then
         echo "[PASS] DevTools MCP ${mcp_url}: initialize + list_sessions ok"
       else
-        echo "[FAIL] DevTools MCP ${mcp_url}: list_sessions call failed" >&2
+        echo "[FAIL] DevTools MCP ${mcp_url}: list_sessions failed or returned JSON-RPC error" >&2
         failures=$((failures + 1))
       fi
     else
@@ -410,6 +600,17 @@ redact_headers() {
   '
 }
 
+save_redacted_headers() {
+  local raw_hdr="$1"
+  local dest_hdr="$2"
+  if [ -f "$raw_hdr" ]; then
+    redact_headers < "$raw_hdr" > "$dest_hdr" 2>/dev/null || : > "$dest_hdr"
+    rm -f "$raw_hdr"
+  else
+    : > "$dest_hdr"
+  fi
+}
+
 create_evidence_bundle() {
   local feature="$1"
   local ts
@@ -436,44 +637,38 @@ EOF
 }
 
 record_summary() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local check_name="$4"
-  local status="$5"
-  local detail="$6"
-  local artifact="${7:--}"
+  local check_name="$1"
+  local status="$2"
+  local detail="$3"
+  local artifact="${4:--}"
   local now
   local safe_detail
 
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   safe_detail="$(printf '%s' "$detail" | tr '\t\r\n|' '    ')"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$now" "$stage" "$feature" "$check_name" "$status" "$safe_detail" "$artifact" \
-    >> "${bundle_dir}/summary.tsv"
+    "$now" "$DRIVE_STAGE" "$DRIVE_FEATURE" "$check_name" "$status" "$safe_detail" "$artifact" \
+    >> "${DRIVE_BUNDLE_DIR}/summary.tsv"
   printf '| %s | %s | %s | `%s` | **%s** | %s | `%s` |\n' \
-    "$now" "$stage" "$feature" "$check_name" "$status" "$safe_detail" "$artifact" \
-    >> "${bundle_dir}/summary.md"
+    "$now" "$DRIVE_STAGE" "$DRIVE_FEATURE" "$check_name" "$status" "$safe_detail" "$artifact" \
+    >> "${DRIVE_BUNDLE_DIR}/summary.md"
 
   if [ "$status" = "FAIL" ]; then
-    echo "[FAIL] (${stage}/${feature}) ${check_name}: ${safe_detail}" >&2
+    echo "[FAIL] (${DRIVE_STAGE}/${DRIVE_FEATURE}) ${check_name}: ${safe_detail}" >&2
   else
-    echo "[${status}] (${stage}/${feature}) ${check_name}: ${safe_detail}"
+    echo "[${status}] (${DRIVE_STAGE}/${DRIVE_FEATURE}) ${check_name}: ${safe_detail}"
   fi
 }
 
 check_zero_devtools_bytes() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local out_file="${bundle_dir}/devtools-zero-bytes.txt"
+  local out_file="${DRIVE_BUNDLE_DIR}/devtools-zero-bytes.txt"
   local client_dir="${VERIFY_ROOT}/dist/client"
   local server_dir="${VERIFY_ROOT}/dist/server"
   local grep_status=0
 
   if [ ! -d "$client_dir" ] || [ ! -d "$server_dir" ]; then
     printf 'MISSING: dist/client or dist/server not found under %s\n' "$VERIFY_ROOT" > "$out_file"
-    record_summary "$bundle_dir" "$stage" "$feature" "devtools-zero-bytes" "FAIL" \
+    record_summary "devtools-zero-bytes" "FAIL" \
       "Missing dist/client or dist/server under ${VERIFY_ROOT}" "devtools-zero-bytes.txt"
     return 1
   fi
@@ -486,133 +681,111 @@ check_zero_devtools_bytes() {
 
   if [ "$grep_status" -eq 1 ]; then
     printf 'OK: 0 bytes matching @effect/ui-devtools|DevToolsVite|DevToolsServer|/__workbench/ in dist/client and dist/server\n' > "$out_file"
-    record_summary "$bundle_dir" "$stage" "$feature" "devtools-zero-bytes" "PASS" \
+    record_summary "devtools-zero-bytes" "PASS" \
       "0 bytes of @effect/ui-devtools or /__workbench/ in dist/client and dist/server" "devtools-zero-bytes.txt"
     return 0
   fi
 
-  record_summary "$bundle_dir" "$stage" "$feature" "devtools-zero-bytes" "FAIL" \
+  record_summary "devtools-zero-bytes" "FAIL" \
     "Found forbidden @effect/ui-devtools or /__workbench/ bytes in dist/" "devtools-zero-bytes.txt"
   return 1
 }
 
 probe_http_health() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local web_url="$4"
   local raw_hdr="${VERIFY_STATE_DIR}/tmp-health.headers"
-  local body_file="${bundle_dir}/health.json"
-  local hdr_file="${bundle_dir}/health.headers"
+  local body_file="${DRIVE_BUNDLE_DIR}/health.json"
+  local hdr_file="${DRIVE_BUNDLE_DIR}/health.headers"
   local code
 
-  code="$(curl -sS --max-time 5 -D "$raw_hdr" -o "$body_file" -w '%{http_code}' "${web_url}/health" 2>/dev/null || echo "000")"
-  redact_headers < "$raw_hdr" > "$hdr_file" 2>/dev/null || true
-  rm -f "$raw_hdr"
+  code="$(curl_http_status --max-time 5 -D "$raw_hdr" -o "$body_file" "${DRIVE_WEB_URL}/health")"
+  save_redacted_headers "$raw_hdr" "$hdr_file"
 
   if [ "$code" = "200" ] \
     && grep -q '"status":"ok"' "$body_file" 2>/dev/null \
     && grep -qi 'cache-control:.*no-store' "$hdr_file" 2>/dev/null; then
-    record_summary "$bundle_dir" "$stage" "$feature" "health" "PASS" \
+    record_summary "health" "PASS" \
       "HTTP 200 ok with cache-control no-store" "health.json"
     return 0
   fi
 
-  record_summary "$bundle_dir" "$stage" "$feature" "health" "FAIL" \
+  record_summary "health" "FAIL" \
     "Unexpected /health response (status=${code})" "health.json"
   return 1
 }
 
 probe_showcase_ssr() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local web_url="$4"
   local req_id="req_verify_showcase_37"
   local raw_hdr="${VERIFY_STATE_DIR}/tmp-showcase.headers"
-  local body_file="${bundle_dir}/showcase.html"
-  local hdr_file="${bundle_dir}/showcase.headers"
+  local body_file="${DRIVE_BUNDLE_DIR}/showcase.html"
+  local hdr_file="${DRIVE_BUNDLE_DIR}/showcase.headers"
   local code
 
-  code="$(curl -sS --max-time 10 -H "X-Request-Id: ${req_id}" -D "$raw_hdr" -o "$body_file" -w '%{http_code}' "${web_url}/showcase" 2>/dev/null || echo "000")"
-  redact_headers < "$raw_hdr" > "$hdr_file" 2>/dev/null || true
-  rm -f "$raw_hdr"
+  code="$(curl_http_status --max-time 10 -H "X-Request-Id: ${req_id}" -D "$raw_hdr" -o "$body_file" "${DRIVE_WEB_URL}/showcase")"
+  save_redacted_headers "$raw_hdr" "$hdr_file"
 
   if [ "$code" = "200" ] \
     && grep -qi '<!doctype html>' "$body_file" 2>/dev/null \
     && grep -qi "x-request-id:.*${req_id}" "$hdr_file" 2>/dev/null \
     && ! grep -q 'session\.token' "$body_file" 2>/dev/null; then
-    if [ "$stage" = "stage-b" ] && ! grep -qi 'cache-control:.*private.*no-store' "$hdr_file" 2>/dev/null; then
-      record_summary "$bundle_dir" "$stage" "$feature" "showcase-ssr" "FAIL" \
+    if [ "$DRIVE_STAGE" = "stage-b" ] && ! grep -qi 'cache-control:.*private.*no-store' "$hdr_file" 2>/dev/null; then
+      record_summary "showcase-ssr" "FAIL" \
         "Stage B /showcase missing cache-control: private, no-store" "showcase.headers"
       return 1
     fi
-    record_summary "$bundle_dir" "$stage" "$feature" "showcase-ssr" "PASS" \
+    record_summary "showcase-ssr" "PASS" \
       "HTTP 200 SSR HTML with echoed X-Request-Id and zero session.token leak" "showcase.headers"
     return 0
   fi
 
-  record_summary "$bundle_dir" "$stage" "$feature" "showcase-ssr" "FAIL" \
+  record_summary "showcase-ssr" "FAIL" \
     "Unexpected /showcase response (status=${code})" "showcase.headers"
   return 1
 }
 
 probe_workbench() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local web_url="$4"
-  local body_file="${bundle_dir}/workbench.html"
+  local body_file="${DRIVE_BUNDLE_DIR}/workbench.html"
   local code
 
-  code="$(curl -sS -L --max-time 5 -o "$body_file" -w '%{http_code}' "${web_url}/__workbench/" 2>/dev/null || echo "000")"
-  if [ "$stage" = "stage-a" ]; then
+  code="$(curl_http_status -L --max-time 5 -o "$body_file" "${DRIVE_WEB_URL}/__workbench/")"
+  if [ "$DRIVE_STAGE" = "stage-a" ]; then
     if [ "$code" = "200" ] && grep -qi '<!doctype html>' "$body_file" 2>/dev/null; then
-      record_summary "$bundle_dir" "$stage" "$feature" "workbench" "PASS" \
+      record_summary "workbench" "PASS" \
         "Stage A /__workbench/ served HTTP 200 HTML" "workbench.html"
       return 0
     fi
-    record_summary "$bundle_dir" "$stage" "$feature" "workbench" "FAIL" \
+    record_summary "workbench" "FAIL" \
       "Stage A /__workbench/ expected HTTP 200, got ${code}" "workbench.html"
     return 1
   else
     if [ "$code" = "404" ] && ! grep -q '/@effect-ui/workbench' "$body_file" 2>/dev/null; then
-      record_summary "$bundle_dir" "$stage" "$feature" "workbench-disabled-prod" "PASS" \
+      record_summary "workbench-disabled-prod" "PASS" \
         "Stage B /__workbench/ returned HTTP 404 (disabled in prod)" "workbench.html"
       return 0
     fi
-    record_summary "$bundle_dir" "$stage" "$feature" "workbench-disabled-prod" "FAIL" \
+    record_summary "workbench-disabled-prod" "FAIL" \
       "Stage B /__workbench/ expected HTTP 404, got ${code}" "workbench.html"
     return 1
   fi
 }
 
 probe_otlp_unconfigured() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local web_url="$4"
   local code
 
-  code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+  code="$(curl_http_status --max-time 5 -o /dev/null \
     -X POST -H 'content-type: application/json' -d '{}' \
-    "${web_url}/otlp/v1/traces" 2>/dev/null || echo "000")"
+    "${DRIVE_WEB_URL}/otlp/v1/traces")"
   if [ "$code" = "404" ]; then
-    record_summary "$bundle_dir" "$stage" "$feature" "otlp-unconfigured-404" "PASS" \
+    record_summary "otlp-unconfigured-404" "PASS" \
       "POST /otlp/v1/traces returned HTTP 404 when OTLP endpoint unset" "-"
     return 0
   fi
-  record_summary "$bundle_dir" "$stage" "$feature" "otlp-unconfigured-404" "FAIL" \
+  record_summary "otlp-unconfigured-404" "FAIL" \
     "POST /otlp/v1/traces expected HTTP 404, got ${code}" "-"
   return 1
 }
 
 probe_protected_route_with_cookie_jar() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local web_url="$4"
-  local route_path="${5:-/tasks}"
+  local route_path="${1:-/tasks}"
   local cookie_jar="${VERIFY_STATE_DIR}/cookies.txt"
   local raw_hdr="${VERIFY_STATE_DIR}/tmp-protected.headers"
   local safe_name
@@ -620,165 +793,100 @@ probe_protected_route_with_cookie_jar() {
   local code
 
   safe_name="$(printf '%s' "$route_path" | sed 's#^/##; s#[^A-Za-z0-9_-]#-#g')"
-  hdr_file="${bundle_dir}/protected-${safe_name}.headers"
+  hdr_file="${DRIVE_BUNDLE_DIR}/protected-${safe_name}.headers"
 
-  code="$(curl -sS --max-time 5 \
+  code="$(curl_http_status --max-time 5 \
     -b "$cookie_jar" -c "$cookie_jar" \
-    -D "$raw_hdr" -o /dev/null -w '%{http_code}' \
-    "${web_url}${route_path}" 2>/dev/null || echo "000")"
+    -D "$raw_hdr" -o /dev/null \
+    "${DRIVE_WEB_URL}${route_path}")"
   chmod 600 "$cookie_jar" 2>/dev/null || true
-  redact_headers < "$raw_hdr" > "$hdr_file" 2>/dev/null || true
-  rm -f "$raw_hdr"
+  save_redacted_headers "$raw_hdr" "$hdr_file"
 
   if [ "$code" = "302" ] && grep -qi 'location:.*\/login' "$hdr_file" 2>/dev/null; then
-    record_summary "$bundle_dir" "$stage" "$feature" "protected-${safe_name}" "PASS" \
+    record_summary "protected-${safe_name}" "PASS" \
       "HTTP 302 redirect to /login with private cookie jar isolated in state dir" "protected-${safe_name}.headers"
     return 0
   fi
 
   if [ "$code" = "503" ] && [ "$VERIFY_REQUIRE_API" != "1" ]; then
-    record_summary "$bundle_dir" "$stage" "$feature" "protected-${safe_name}" "PASS" \
+    record_summary "protected-${safe_name}" "PASS" \
       "HTTP 503 fail-closed because upstream API is offline (VERIFY_REQUIRE_API=0)" "protected-${safe_name}.headers"
     return 0
   fi
 
-  record_summary "$bundle_dir" "$stage" "$feature" "protected-${safe_name}" "FAIL" \
+  record_summary "protected-${safe_name}" "FAIL" \
     "GET ${route_path} unexpected status=${code}" "protected-${safe_name}.headers"
   return 1
 }
 
 probe_api_proxy() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
-  local web_url="$4"
-  local body_file="${bundle_dir}/api-health.json"
+  local body_file="${DRIVE_BUNDLE_DIR}/api-health.json"
   local code
 
-  code="$(curl -sS --max-time 5 -o "$body_file" -w '%{http_code}' "${web_url}/api/health" 2>/dev/null || echo "000")"
+  code="$(curl_http_status --max-time 5 -o "$body_file" "${DRIVE_WEB_URL}/api/health")"
   if [ "$code" = "200" ]; then
-    record_summary "$bundle_dir" "$stage" "$feature" "api-proxy-health" "PASS" \
+    record_summary "api-proxy-health" "PASS" \
       "GET /api/health proxied HTTP 200 to live hono-open-api" "api-health.json"
     return 0
   fi
 
   if [ "$code" = "502" ] && [ "$VERIFY_REQUIRE_API" != "1" ] && grep -q '"code":"BAD_GATEWAY"' "$body_file" 2>/dev/null; then
-    record_summary "$bundle_dir" "$stage" "$feature" "api-proxy-health" "PASS" \
+    record_summary "api-proxy-health" "PASS" \
       "GET /api/health returned HTTP 502 BAD_GATEWAY JSON while API offline (VERIFY_REQUIRE_API=0)" "api-health.json"
     return 0
   fi
 
-  record_summary "$bundle_dir" "$stage" "$feature" "api-proxy-health" "FAIL" \
+  record_summary "api-proxy-health" "FAIL" \
     "GET /api/health unexpected status=${code}" "api-health.json"
   return 1
 }
 
 probe_stage_a_mcp() {
-  local bundle_dir="$1"
-  local stage="$2"
-  local feature="$3"
   local mcp_url="http://${DEVTOOLS_HOST}:${DEVTOOLS_PORT}/mcp"
-  local sessions_file="${bundle_dir}/mcp-sessions.txt"
-  local counts_file="${bundle_dir}/mcp-counts.txt"
-  local mcp_session
-  local sessions_raw
-  local session_ids
+  local sessions_file="${DRIVE_BUNDLE_DIR}/mcp-sessions.txt"
+  local counts_file="${DRIVE_BUNDLE_DIR}/mcp-counts.txt"
+  local mcp_session=""
+  local sessions_raw=""
+  local session_ids=""
   local sid
-  local count_raw
+  local count_raw=""
   local check_ok=0
+  local fail_reason=""
 
   mcp_session="$(mcp_initialize_session "$mcp_url" || true)"
   if [ -z "$mcp_session" ]; then
-    record_summary "$bundle_dir" "$stage" "$feature" "devtools-mcp" "FAIL" \
+    record_summary "devtools-mcp" "FAIL" \
       "Failed to initialize DevTools MCP session at ${mcp_url}" "-"
     return 1
   fi
 
-  sessions_raw="$(mcp_call_tool "$mcp_url" "$mcp_session" "list_sessions" "{}" 2 || true)"
-  printf '%s\n' "$sessions_raw" > "$sessions_file"
-  if [ -z "$sessions_raw" ]; then
-    record_summary "$bundle_dir" "$stage" "$feature" "devtools-mcp" "FAIL" \
-      "DevTools MCP list_sessions returned empty response" "mcp-sessions.txt"
+  if ! sessions_raw="$(mcp_call_tool "$mcp_url" "$mcp_session" "list_sessions" "{}" 2)"; then
+    printf '%s\n' "$sessions_raw" > "$sessions_file"
+    record_summary "devtools-mcp" "FAIL" \
+      "DevTools MCP list_sessions HTTP/transport call failed" "mcp-sessions.txt"
     return 1
   fi
+  printf '%s\n' "$sessions_raw" > "$sessions_file"
 
-  session_ids="$(node -e '
-const raw = process.argv[1] || "";
-const lines = raw.split(/\r?\n/);
-const payloads = [];
-for (const line of lines) {
-  if (line.startsWith("data:")) {
-    payloads.push(line.slice(5).trim());
-  }
-}
-if (payloads.length === 0 && raw.trim()) {
-  payloads.push(raw.trim());
-}
-const ids = new Set();
-for (const p of payloads) {
-  try {
-    const obj = JSON.parse(p);
-    const result = obj && obj.result;
-    const content = result && Array.isArray(result.content) ? result.content : [];
-    for (const item of content) {
-      if (item && typeof item.text === "string") {
-        try {
-          const inner = JSON.parse(item.text);
-          const list = Array.isArray(inner)
-            ? inner
-            : Array.isArray(inner && inner.result)
-              ? inner.result
-              : Array.isArray(inner && inner.sessions)
-                ? inner.sessions
-                : [];
-          for (const s of list) {
-            if (s && typeof s.id === "string") ids.add(s.id);
-            else if (s && typeof s.session === "string") ids.add(s.session);
-          }
-        } catch {}
-      }
-    }
-  } catch {}
-}
-for (const id of ids) console.log(id);
-' "$sessions_raw" 2>/dev/null || true)"
+  if ! session_ids="$(mcp_parse_response "sessions" "$sessions_raw")"; then
+    record_summary "devtools-mcp" "FAIL" \
+      "DevTools MCP list_sessions returned invalid or error JSON-RPC payload" "mcp-sessions.txt"
+    return 1
+  fi
 
   : > "$counts_file"
   if [ -n "$session_ids" ]; then
     for sid in $session_ids; do
-      count_raw="$(mcp_call_tool "$mcp_url" "$mcp_session" "count_entries" "{\"session\":\"${sid}\"}" 3 || true)"
-      printf '=== session %s ===\n%s\n' "$sid" "$count_raw" >> "$counts_file"
-      if ! node -e '
-const raw = process.argv[1] || "";
-const forbidden = ["Failed", "LayerFailed", "CommandDropped", "SendDropped"];
-const lines = raw.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim());
-const payloads = lines.length > 0 ? lines : [raw.trim()];
-for (const p of payloads) {
-  if (!p) continue;
-  try {
-    const obj = JSON.parse(p);
-    const texts = (obj && obj.result && Array.isArray(obj.result.content) ? obj.result.content : [])
-      .filter((c) => c && typeof c.text === "string")
-      .map((c) => c.text);
-    for (const t of texts) {
-      try {
-        const parsed = JSON.parse(t);
-        const scan = (node) => {
-          if (!node || typeof node !== "object") return;
-          for (const key of Object.keys(node)) {
-            if (forbidden.includes(key) && typeof node[key] === "number" && node[key] > 0) {
-              process.exit(1);
-            }
-            scan(node[key]);
-          }
-        };
-        scan(parsed);
-      } catch {}
-    }
-  } catch {}
-}
-' "$count_raw" 2>/dev/null; then
+      if ! count_raw="$(mcp_call_tool "$mcp_url" "$mcp_session" "count_entries" "{\"session\":\"${sid}\"}" 3)"; then
+        printf '=== session %s (HTTP/transport error) ===\n%s\n' "$sid" "$count_raw" >> "$counts_file"
         check_ok=1
+        fail_reason="DevTools MCP count_entries HTTP/transport call failed for session ${sid}"
+        continue
+      fi
+      printf '=== session %s ===\n%s\n' "$sid" "$count_raw" >> "$counts_file"
+      if ! mcp_parse_response "check-counts" "$count_raw"; then
+        check_ok=1
+        fail_reason="DevTools MCP count_entries failed validation or reported non-zero Failed/LayerFailed/CommandDropped/SendDropped for session ${sid}"
       fi
     done
   else
@@ -786,12 +894,11 @@ for (const p of payloads) {
   fi
 
   if [ "$check_ok" -ne 0 ]; then
-    record_summary "$bundle_dir" "$stage" "$feature" "devtools-mcp-counts" "FAIL" \
-      "Non-zero Failed/LayerFailed/CommandDropped/SendDropped entry count in DevTools MCP" "mcp-counts.txt"
+    record_summary "devtools-mcp-counts" "FAIL" "$fail_reason" "mcp-counts.txt"
     return 1
   fi
 
-  record_summary "$bundle_dir" "$stage" "$feature" "devtools-mcp" "PASS" \
+  record_summary "devtools-mcp" "PASS" \
     "Streamable HTTP MCP initialize + list_sessions + zero error counts" "mcp-counts.txt"
   return 0
 }
@@ -803,10 +910,7 @@ cmd_drive() {
   fi
 
   local feature="$1"
-  local web_url="http://${WEB_HOST}:${WEB_PORT}"
   local active_stage
-  local stage
-  local bundle_dir
   local failures=0
 
   case "$feature" in
@@ -842,84 +946,90 @@ cmd_drive() {
     return "$stage_rc"
   fi
 
+  apply_recorded_stage_defaults
   ensure_private_state_dir
-  active_stage="$(read_recorded_stage)"
+  active_stage="$(read_stage_env_key "VERIFY_ACTIVE_STAGE")"
+
+  DRIVE_FEATURE="$feature"
+  DRIVE_WEB_URL="http://${WEB_HOST}:${WEB_PORT}"
   case "$feature" in
     stage-a)
-      stage="stage-a"
+      DRIVE_STAGE="stage-a"
       ;;
     stage-b)
-      stage="stage-b"
+      DRIVE_STAGE="stage-b"
       ;;
     *)
-      stage="${active_stage:-stage-a}"
+      DRIVE_STAGE="${active_stage:-stage-a}"
       ;;
   esac
 
-  bundle_dir="$(create_evidence_bundle "$feature")"
-  echo "Driving feature='${feature}' stage='${stage}' -> evidence=${bundle_dir}"
+  DRIVE_BUNDLE_DIR="$(create_evidence_bundle "$DRIVE_FEATURE")"
+  echo "Driving feature='${DRIVE_FEATURE}' stage='${DRIVE_STAGE}' -> evidence=${DRIVE_BUNDLE_DIR}"
 
-  case "$feature" in
+  case "$DRIVE_FEATURE" in
     stage-a)
-      probe_http_health "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_showcase_ssr "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_workbench "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_otlp_unconfigured "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_protected_route_with_cookie_jar "$bundle_dir" "$stage" "$feature" "$web_url" "/tasks" || failures=$((failures + 1))
-      probe_api_proxy "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_stage_a_mcp "$bundle_dir" "$stage" "$feature" || failures=$((failures + 1))
+      probe_http_health || failures=$((failures + 1))
+      probe_showcase_ssr || failures=$((failures + 1))
+      probe_workbench || failures=$((failures + 1))
+      probe_otlp_unconfigured || failures=$((failures + 1))
+      probe_protected_route_with_cookie_jar "/tasks" || failures=$((failures + 1))
+      probe_api_proxy || failures=$((failures + 1))
+      probe_stage_a_mcp || failures=$((failures + 1))
       ;;
     stage-b)
-      check_zero_devtools_bytes "$bundle_dir" "$stage" "$feature" || failures=$((failures + 1))
-      probe_http_health "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_showcase_ssr "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_workbench "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_otlp_unconfigured "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_protected_route_with_cookie_jar "$bundle_dir" "$stage" "$feature" "$web_url" "/tasks" || failures=$((failures + 1))
-      probe_api_proxy "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
+      check_zero_devtools_bytes || failures=$((failures + 1))
+      probe_http_health || failures=$((failures + 1))
+      probe_showcase_ssr || failures=$((failures + 1))
+      probe_workbench || failures=$((failures + 1))
+      probe_otlp_unconfigured || failures=$((failures + 1))
+      probe_protected_route_with_cookie_jar "/tasks" || failures=$((failures + 1))
+      probe_api_proxy || failures=$((failures + 1))
       ;;
     showcase-and-theming)
-      probe_showcase_ssr "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_workbench "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      if [ "$stage" = "stage-a" ]; then
-        probe_stage_a_mcp "$bundle_dir" "$stage" "$feature" || failures=$((failures + 1))
+      probe_showcase_ssr || failures=$((failures + 1))
+      probe_workbench || failures=$((failures + 1))
+      if [ "$DRIVE_STAGE" = "stage-a" ]; then
+        probe_stage_a_mcp || failures=$((failures + 1))
       fi
       ;;
     auth-and-rbac)
-      probe_protected_route_with_cookie_jar "$bundle_dir" "$stage" "$feature" "$web_url" "/tasks" || failures=$((failures + 1))
-      probe_protected_route_with_cookie_jar "$bundle_dir" "$stage" "$feature" "$web_url" "/files" || failures=$((failures + 1))
-      probe_api_proxy "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
+      probe_protected_route_with_cookie_jar "/tasks" || failures=$((failures + 1))
+      probe_protected_route_with_cookie_jar "/files" || failures=$((failures + 1))
+      probe_api_proxy || failures=$((failures + 1))
       ;;
     live-tasks)
-      probe_protected_route_with_cookie_jar "$bundle_dir" "$stage" "$feature" "$web_url" "/tasks" || failures=$((failures + 1))
-      probe_api_proxy "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      if [ "$stage" = "stage-a" ]; then
-        probe_stage_a_mcp "$bundle_dir" "$stage" "$feature" || failures=$((failures + 1))
+      probe_protected_route_with_cookie_jar "/tasks" || failures=$((failures + 1))
+      probe_api_proxy || failures=$((failures + 1))
+      if [ "$DRIVE_STAGE" = "stage-a" ]; then
+        probe_stage_a_mcp || failures=$((failures + 1))
       fi
       ;;
     files-upload-and-download)
-      probe_protected_route_with_cookie_jar "$bundle_dir" "$stage" "$feature" "$web_url" "/files" || failures=$((failures + 1))
-      probe_api_proxy "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      if [ "$stage" = "stage-a" ]; then
-        probe_stage_a_mcp "$bundle_dir" "$stage" "$feature" || failures=$((failures + 1))
+      probe_protected_route_with_cookie_jar "/files" || failures=$((failures + 1))
+      probe_api_proxy || failures=$((failures + 1))
+      if [ "$DRIVE_STAGE" = "stage-a" ]; then
+        probe_stage_a_mcp || failures=$((failures + 1))
       fi
       ;;
     observability-and-headers)
-      check_zero_devtools_bytes "$bundle_dir" "$stage" "$feature" || failures=$((failures + 1))
-      probe_http_health "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_showcase_ssr "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_otlp_unconfigured "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
-      probe_api_proxy "$bundle_dir" "$stage" "$feature" "$web_url" || failures=$((failures + 1))
+      if [ "$DRIVE_STAGE" = "stage-b" ]; then
+        check_zero_devtools_bytes || failures=$((failures + 1))
+      fi
+      probe_http_health || failures=$((failures + 1))
+      probe_showcase_ssr || failures=$((failures + 1))
+      probe_otlp_unconfigured || failures=$((failures + 1))
+      probe_api_proxy || failures=$((failures + 1))
       ;;
   esac
 
-  echo "Evidence bundle written to ${bundle_dir} (summary.tsv, summary.md)."
+  echo "Evidence bundle written to ${DRIVE_BUNDLE_DIR} (summary.tsv, summary.md)."
   if [ "$failures" -gt 0 ]; then
-    echo "Drive '${feature}' failed with ${failures} failing check(s)." >&2
+    echo "Drive '${DRIVE_FEATURE}' failed with ${failures} failing check(s)." >&2
     return 1
   fi
 
-  echo "Drive '${feature}' passed."
+  echo "Drive '${DRIVE_FEATURE}' passed."
   return 0
 }
 

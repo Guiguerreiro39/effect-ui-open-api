@@ -9,6 +9,17 @@ function readRepoFile(relativePath: string): string {
   return readFileSync(resolve(ROOT, relativePath), "utf8");
 }
 
+function readPackageScripts(): Readonly<Record<string, string>> {
+  const pkg = JSON.parse(readRepoFile("package.json")) as {
+    readonly scripts: Readonly<Record<string, string>>;
+  };
+  return pkg.scripts;
+}
+
+function readGlossary(): string {
+  return readRepoFile("GLOSSARY.md");
+}
+
 describe("Ticket #29 delivery, CI, governance, and verification contracts (ADR-0011)", () => {
   it("aligns 5-stage non-root Dockerfile with all 12 canonical ClientConfig keys (omitting VITE_DD_TRACE_SAMPLE_RATE)", () => {
     const dockerfile = readRepoFile("Dockerfile");
@@ -100,11 +111,9 @@ describe("Ticket #33 strict Biome CI, Node 24 pinning, Coding Standards, and age
     expect(existsSync(resolve(ROOT, ".node-version")), "Missing .node-version").toBe(true);
     expect(readRepoFile(".node-version").trim()).toBe("24");
 
-    const pkg = JSON.parse(readRepoFile("package.json")) as {
-      readonly scripts: Readonly<Record<string, string>>;
-    };
-    expect(pkg.scripts.prepare).toContain("test -d .git || test -f .git");
-    expect(pkg.scripts.prepare).toContain("lefthook install");
+    const scripts = readPackageScripts();
+    expect(scripts.prepare).toContain("test -d .git || test -f .git");
+    expect(scripts.prepare).toContain("lefthook install");
   });
 
   it("enforces --error-on-warnings across lint, lefthook, and CI while excluding CHANGELOG.md and preserving Biome Grit plugins", () => {
@@ -125,11 +134,9 @@ describe("Ticket #33 strict Biome CI, Node 24 pinning, Coding Standards, and age
       "./biome-plugins/no-test-mocking.grit",
     ]);
 
-    const pkg = JSON.parse(readRepoFile("package.json")) as {
-      readonly scripts: Readonly<Record<string, string>>;
-    };
-    expect(pkg.scripts.lint).toContain("biome check");
-    expect(pkg.scripts.lint).toContain("--error-on-warnings");
+    const scripts = readPackageScripts();
+    expect(scripts.lint).toContain("biome check");
+    expect(scripts.lint).toContain("--error-on-warnings");
 
     const lefthook = readRepoFile("lefthook.yml");
     expect(lefthook).toMatch(/biome check[^\n]*--error-on-warnings/);
@@ -162,7 +169,7 @@ describe("Ticket #33 strict Biome CI, Node 24 pinning, Coding Standards, and age
     expect(issueTracker).toContain("gh api -X PATCH");
     expect(issueTracker).toContain("--jq .body");
 
-    const glossary = readRepoFile("GLOSSARY.md");
+    const glossary = readGlossary();
     expect(glossary).toContain("**Coding Standards**:");
     expect(glossary).toContain("**FSD Layer**:");
   });
@@ -170,15 +177,13 @@ describe("Ticket #33 strict Biome CI, Node 24 pinning, Coding Standards, and age
 
 describe("Ticket #35 Vitest unit/server project split contracts", () => {
   it("defines socket-free unit and loopback server Vitest projects preserving concurrent execution and test scripts", () => {
-    const pkg = JSON.parse(readRepoFile("package.json")) as {
-      readonly scripts: Readonly<Record<string, string>>;
-    };
+    const scripts = readPackageScripts();
 
-    expect(pkg.scripts.test).toBe("vitest run");
-    expect(pkg.scripts["test:unit"]).toBe("vitest run --project unit");
-    expect(pkg.scripts["test:server"]).toBe("vitest run --project server");
-    expect(pkg.scripts["test:fuzz"]).toContain("EFFECT_UI_TEST_FLUSH=first");
-    expect(pkg.scripts["test:fuzz"]).toContain("EFFECT_UI_TEST_FLUSH=last");
+    expect(scripts.test).toBe("vitest run");
+    expect(scripts["test:unit"]).toBe("vitest run --project unit");
+    expect(scripts["test:server"]).toBe("vitest run --project server");
+    expect(scripts["test:fuzz"]).toContain("EFFECT_UI_TEST_FLUSH=first");
+    expect(scripts["test:fuzz"]).toContain("EFFECT_UI_TEST_FLUSH=last");
 
     const vitestConfig = readRepoFile("vitest.config.ts");
     expect(vitestConfig).toContain("projects:");
@@ -191,10 +196,8 @@ describe("Ticket #35 Vitest unit/server project split contracts", () => {
 
 describe("Ticket #36 port-free Contract Dump sync, opt-in Coolify deploy, and docs contracts", () => {
   it("exposes sync:openapi:dump in package.json backed by executable scripts/sync-openapi-dump.sh", () => {
-    const pkg = JSON.parse(readRepoFile("package.json")) as {
-      readonly scripts: Readonly<Record<string, string>>;
-    };
-    expect(pkg.scripts["sync:openapi:dump"]).toContain("scripts/sync-openapi-dump.sh");
+    const scripts = readPackageScripts();
+    expect(scripts["sync:openapi:dump"]).toContain("scripts/sync-openapi-dump.sh");
 
     const scriptPath = resolve(ROOT, "scripts/sync-openapi-dump.sh");
     expect(existsSync(scriptPath), "Missing scripts/sync-openapi-dump.sh").toBe(true);
@@ -260,7 +263,7 @@ describe("Ticket #36 port-free Contract Dump sync, opt-in Coolify deploy, and do
     expect(readme).toContain("docs/development.md");
     expect(readme).toContain("sync:openapi:dump");
 
-    const glossary = readRepoFile("GLOSSARY.md");
+    const glossary = readGlossary();
     expect(glossary).toContain("**Contract Dump**:");
     expect(glossary).toContain("**FSD Layer**:");
   });
@@ -302,7 +305,7 @@ describe("Ticket #37 Verification Harness, ADR amendments, and Glossary contract
     expect(adr0011).toContain("Verification Harness");
     expect(adr0011).toContain("verify.sh");
 
-    const glossary = readRepoFile("GLOSSARY.md");
+    const glossary = readGlossary();
     expect(glossary).toContain("**Verification Harness**:");
     expect(glossary).toContain("**FSD Layer**:");
   });

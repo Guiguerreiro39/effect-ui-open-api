@@ -42,6 +42,18 @@ function isWithinContentEditable(element: Element): boolean {
   return false;
 }
 
+function hasEditableRole(element: Element): boolean {
+  let current: Element | null = element;
+  while (current !== null) {
+    const role = current.getAttribute("role")?.trim().toLowerCase();
+    if (role !== undefined && EDITABLE_ROLES.has(role)) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
 /**
  * Returns `true` when an event target resides inside an editable DOM control
  * so global keyboard shortcuts can avoid hijacking text entry or selection.
@@ -54,8 +66,7 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
   if (EDITABLE_TAGS.has(element.tagName.toUpperCase())) {
     return true;
   }
-  const role = element.getAttribute("role")?.trim().toLowerCase();
-  if (role !== undefined && EDITABLE_ROLES.has(role)) {
+  if (hasEditableRole(element)) {
     return true;
   }
   return isWithinContentEditable(element);
@@ -111,16 +122,29 @@ function isElementDisplayed(element: Element): boolean {
   return true;
 }
 
-function isOpenModalDialogElement(element: Element): boolean {
-  if (element.getAttribute("aria-modal")?.trim().toLowerCase() === "false") {
+function matchesModalPseudo(element: Element): boolean {
+  try {
+    return element.matches(":modal");
+  } catch {
     return false;
   }
-  if (element.tagName.toUpperCase() === "DIALOG" && !element.hasAttribute("open")) {
+}
+
+function isOpenModalDialogElement(element: Element): boolean {
+  const ariaModal = element.getAttribute("aria-modal")?.trim().toLowerCase();
+  if (ariaModal === "false") {
+    return false;
+  }
+  const isNativeDialog = element.tagName.toUpperCase() === "DIALOG";
+  if (isNativeDialog && !element.hasAttribute("open")) {
+    return false;
+  }
+  const isModal = ariaModal === "true" || (isNativeDialog && matchesModalPseudo(element));
+  if (!isModal) {
     return false;
   }
   if (
     element.hasAttribute("data-closed") ||
-    element.getAttribute("data-state")?.trim().toLowerCase() === "closed" ||
     element.getAttribute("data-open")?.trim().toLowerCase() === "false"
   ) {
     return false;
@@ -148,9 +172,11 @@ function getOpenModalDialogs(root?: Document | Element): Array<Element> {
 }
 
 /**
- * Returns `true` when at least one visible, open modal dialog (`role="dialog"`,
- * `role="alertdialog"`, or `<dialog open>`, excluding non-modal `aria-modal="false"`
- * overlays such as toasts) is present within `root` (defaults to `document`).
+ * Returns `true` when at least one visible, open modal dialog (`role="dialog"` /
+ * `role="alertdialog"` with `aria-modal="true"`, or native `<dialog open>`
+ * matching `:modal` or `aria-modal="true"`) is present within `root` (defaults
+ * to `document`). Non-modal overlays such as Popover, DatePicker, Toast, or
+ * plain `<dialog open>` are ignored.
  */
 export function hasOpenModalDialog(root?: Document | Element): boolean {
   return getOpenModalDialogs(root).length > 0;

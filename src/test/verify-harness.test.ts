@@ -11,24 +11,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
-
-const ROOT = process.cwd();
-const VERIFY_SCRIPT = resolve(ROOT, ".agents/skills/verify-effect-ui-open-api/verify.sh");
+import { isProcessGroupAlive, VERIFY_SCRIPT } from "./verify-harness.helpers.ts";
 
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isProcessGroupAlive(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
     return true;
   } catch {
     return false;

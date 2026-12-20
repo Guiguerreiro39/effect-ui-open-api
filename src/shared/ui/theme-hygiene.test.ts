@@ -81,6 +81,16 @@ function walkFiles(dir: string): ReadonlyArray<string> {
   return results;
 }
 
+function listAuditedSourceFiles(): ReadonlyArray<string> {
+  return walkFiles(SRC_DIR).filter((file) => {
+    const ext = extname(file);
+    if (ext !== ".ts" && ext !== ".css") return false;
+    if (basename(file) === "theme-hygiene.test.ts") return false;
+    if (file.includes(`${join("src", "shared", "api", "generated")}`)) return false;
+    return true;
+  });
+}
+
 interface ContrastViolation {
   readonly theme: string;
   readonly fg: string;
@@ -353,7 +363,74 @@ const UNPREFIXED_LAYOUT_PREFIX_REGEX =
 const FOCUS_NOT_SR_ONLY_REGEX = /\bfocus(?:-visible)?:not-sr-only\b/;
 const QUOTED_LITERAL_REGEX =
   /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
-const CN_CALL_REGEX = /\bcn\(([^()]*)\)/g;
+const CN_CALL_OPENER_REGEX = /\bcn\s*\(/g;
+
+interface CnCallSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly argsText: string;
+}
+
+function extractCnCalls(source: string): ReadonlyArray<CnCallSpan> {
+  const calls: Array<CnCallSpan> = [];
+
+  for (const match of source.matchAll(CN_CALL_OPENER_REGEX)) {
+    const start = match.index ?? 0;
+    const argsStart = start + match[0].length;
+    let depth = 1;
+    let i = argsStart;
+    let quote: '"' | "'" | "`" | null = null;
+
+    while (i < source.length && depth > 0) {
+      const ch = source[i];
+      const next = source[i + 1];
+
+      if (quote !== null) {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (ch === "/" && next === "/") {
+        const newline = source.indexOf("\n", i + 2);
+        i = newline === -1 ? source.length : newline + 1;
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        const close = source.indexOf("*/", i + 2);
+        i = close === -1 ? source.length : close + 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          calls.push({
+            start,
+            end: i + 1,
+            argsText: source.slice(argsStart, i),
+          });
+          break;
+        }
+      }
+      i += 1;
+    }
+  }
+
+  return calls;
+}
 
 function collectUnprefixedLayoutTokens(classList: string): ReadonlyArray<string> {
   const cleaned = classList.replace(/\$\{[^}]*\}/g, " ");
@@ -371,15 +448,12 @@ function findFocusNotSrOnlyLayoutViolations(source: string): ReadonlyArray<strin
   const violations: Array<string> = [];
   const coveredRanges: Array<readonly [start: number, end: number]> = [];
 
-  for (const callMatch of source.matchAll(CN_CALL_REGEX)) {
-    const argsText = callMatch[1] ?? "";
-    if (!FOCUS_NOT_SR_ONLY_REGEX.test(argsText)) continue;
+  for (const call of extractCnCalls(source)) {
+    if (!FOCUS_NOT_SR_ONLY_REGEX.test(call.argsText)) continue;
 
-    const start = callMatch.index ?? 0;
-    const end = start + callMatch[0].length;
-    coveredRanges.push([start, end]);
+    coveredRanges.push([call.start, call.end]);
 
-    const combined = [...argsText.matchAll(QUOTED_LITERAL_REGEX)]
+    const combined = [...call.argsText.matchAll(QUOTED_LITERAL_REGEX)]
       .map((m) => m[1] ?? m[2] ?? m[3] ?? "")
       .join(" ");
     violations.push(...collectUnprefixedLayoutTokens(combined));
@@ -468,13 +542,7 @@ describe("theme & 42-module catalog hygiene (ADR-0005, ADR-0008)", () => {
   });
 
   it("bans arbitrary color utilities, transition-all, inline color/shadow literals, chunky-shadow, and Radix data-[state=*] selectors", () => {
-    const files = walkFiles(SRC_DIR).filter((file) => {
-      const ext = extname(file);
-      if (ext !== ".ts" && ext !== ".css") return false;
-      if (basename(file) === "theme-hygiene.test.ts") return false;
-      if (file.includes(`${join("src", "shared", "api", "generated")}`)) return false;
-      return true;
-    });
+    const files = listAuditedSourceFiles();
 
     const forbiddenPatterns: ReadonlyArray<{ readonly name: string; readonly regex: RegExp }> = [
       { name: "arbitrary hex utility", regex: /-\[#[0-9a-fA-F]{3,8}\]/ },
@@ -533,14 +601,18 @@ describe("theme & 42-module catalog hygiene (ADR-0005, ADR-0008)", () => {
         'h.a.class(cn("sr-only focus:not-sr-only", "absolute top-2"))',
       ),
     ).toEqual(["absolute", "top-2"]);
+    expect(
+      findFocusNotSrOnlyLayoutViolations(
+        'h.a.class(cn("sr-only focus:not-sr-only", isFoo() ? "fixed top-3" : "absolute"))',
+      ),
+    ).toEqual(["fixed", "top-3", "absolute"]);
+    expect(
+      findFocusNotSrOnlyLayoutViolations(
+        'h.a.class(cn("sr-only focus:not-sr-only", getLabel("a(b)"), "left-2 z-50"))',
+      ),
+    ).toEqual(["left-2", "z-50"]);
 
-    const files = walkFiles(SRC_DIR).filter((file) => {
-      const ext = extname(file);
-      if (ext !== ".ts" && ext !== ".css") return false;
-      if (basename(file) === "theme-hygiene.test.ts") return false;
-      if (file.includes(`${join("src", "shared", "api", "generated")}`)) return false;
-      return true;
-    });
+    const files = listAuditedSourceFiles();
 
     let skipLinkMatches = 0;
     const violations: Array<string> = [];

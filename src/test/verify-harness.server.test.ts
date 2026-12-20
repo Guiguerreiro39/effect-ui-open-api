@@ -11,11 +11,9 @@ import {
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
-
-const ROOT = process.cwd();
-const VERIFY_SCRIPT = resolve(ROOT, ".agents/skills/verify-effect-ui-open-api/verify.sh");
+import { isProcessGroupAlive, VERIFY_SCRIPT } from "./verify-harness.helpers.ts";
 
 async function runVerifyAsync(
   args: ReadonlyArray<string>,
@@ -61,15 +59,6 @@ async function allocateFreePort(): Promise<number> {
   const { server, port } = await listenEphemeralTcp();
   await new Promise<void>((done) => server.close(() => done()));
   return port;
-}
-
-function isProcessGroupAlive(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 describe("Verification Harness loopback lifecycle contracts (Ticket #37)", () => {
@@ -467,6 +456,345 @@ describe("Verification Harness loopback lifecycle contracts (Ticket #37)", () =>
       expect(`${dirtyDrive.stdout}\n${dirtyDrive.stderr}`).toMatch(/devtools/i);
     } finally {
       await new Promise<void>((done) => prodServer.close(() => done()));
+      rmSync(tempBase, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed in doctor and drive stage-a when DevTools MCP returns JSON-RPC errors, isError results, or empty/malformed responses", async () => {
+    const tempBase = mkdtempSync(join(tmpdir(), "verify-harness-mcp-failclosed-"));
+    const evidenceDir = join(tempBase, "evidence");
+    const stateDir = join(tempBase, "state");
+    mkdirSync(evidenceDir, { recursive: true });
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+
+    const webServer: HttpServer = createHttpServer((req, res) => {
+      const requestId =
+        typeof req.headers["x-request-id"] === "string" ? req.headers["x-request-id"] : "req_gen";
+      if (req.url === "/health") {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "cache-control": "no-cache, no-store, must-revalidate",
+        });
+        res.end(JSON.stringify({ status: "ok", timestamp: new Date().toISOString() }));
+        return;
+      }
+      if (req.url === "/showcase") {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "x-request-id": requestId,
+        });
+        res.end("<!doctype html><html><body><h1>Showcase</h1></body></html>");
+        return;
+      }
+      if (req.url === "/__workbench/") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><html><body>Workbench</body></html>");
+        return;
+      }
+      if (req.url === "/otlp/v1/traces" && req.method === "POST") {
+        res.writeHead(404);
+        res.end("Not Found");
+        return;
+      }
+      if (req.url === "/tasks") {
+        res.writeHead(302, { location: "/login?redirect=%2Ftasks" });
+        res.end();
+        return;
+      }
+      if (req.url === "/api/health") {
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "BAD_GATEWAY", message: "offline" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    type McpMode =
+      | "list-jsonrpc-error"
+      | "list-malformed"
+      | "count-jsonrpc-error"
+      | "count-is-error"
+      | "count-empty"
+      | "count-nonzero-failed"
+      | "count-ok";
+    let mode: McpMode = "list-jsonrpc-error";
+
+    const mcpServer: HttpServer = createHttpServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += String(chunk);
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}") as {
+          readonly method?: string;
+          readonly id?: number;
+          readonly params?: { readonly name?: string };
+        };
+        if (parsed.method === "initialize") {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": "fail-closed-session",
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id ?? 1,
+              result: { protocolVersion: "2025-03-26", serverInfo: { name: "mock-mcp" } },
+            }),
+          );
+          return;
+        }
+        const toolName = parsed.params?.name;
+        if (toolName === "list_sessions") {
+          if (mode === "list-jsonrpc-error") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id ?? 2,
+                error: { code: -32000, message: "boom" },
+              }),
+            );
+            return;
+          }
+          if (mode === "list-malformed") {
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end("not-json-at-all");
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id ?? 2,
+              result: {
+                content: [{ type: "text", text: JSON.stringify({ sessions: [{ id: "sess-1" }] }) }],
+              },
+            }),
+          );
+          return;
+        }
+        if (toolName === "count_entries") {
+          if (mode === "count-jsonrpc-error") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id ?? 3,
+                error: { code: -32000, message: "boom" },
+              }),
+            );
+            return;
+          }
+          if (mode === "count-is-error") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id ?? 3,
+                result: {
+                  isError: true,
+                  content: [{ type: "text", text: "Unknown session sess-1" }],
+                },
+              }),
+            );
+            return;
+          }
+          if (mode === "count-empty") {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end("");
+            return;
+          }
+          if (mode === "count-nonzero-failed") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id ?? 3,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({ entries: { Failed: 1 }, messages: {} }),
+                    },
+                  ],
+                },
+              }),
+            );
+            return;
+          }
+          if (mode === "count-ok") {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end(
+              `event: message\ndata: ${JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id ?? 3,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({ entries: { Update: 3 }, messages: { Ping: 1 } }),
+                    },
+                  ],
+                },
+              })}\n\n`,
+            );
+            return;
+          }
+        }
+        res.writeHead(400);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((done) => webServer.listen(0, "127.0.0.1", () => done()));
+    await new Promise<void>((done) => mcpServer.listen(0, "127.0.0.1", () => done()));
+
+    const webAddr = webServer.address();
+    const mcpAddr = mcpServer.address();
+    if (
+      webAddr === null ||
+      typeof webAddr === "string" ||
+      mcpAddr === null ||
+      typeof mcpAddr === "string"
+    ) {
+      throw new Error("Expected numeric ports");
+    }
+
+    const env = {
+      ...process.env,
+      WEB_PORT: String(webAddr.port),
+      DEVTOOLS_PORT: String(mcpAddr.port),
+      API_URL: "http://127.0.0.1:1",
+      VERIFY_EVIDENCE_DIR: evidenceDir,
+      VERIFY_STATE_DIR: stateDir,
+    };
+
+    try {
+      mode = "list-jsonrpc-error";
+      const docErr = await runVerifyAsync(["doctor", "stage-a"], env);
+      expect(docErr.status).not.toBe(0);
+      const driveListErr = await runVerifyAsync(["drive", "stage-a"], env);
+      expect(driveListErr.status).not.toBe(0);
+
+      mode = "list-malformed";
+      const docMalformed = await runVerifyAsync(["doctor", "stage-a"], env);
+      expect(docMalformed.status).not.toBe(0);
+
+      mode = "count-jsonrpc-error";
+      const driveErr = await runVerifyAsync(["drive", "stage-a"], env);
+      expect(driveErr.status).not.toBe(0);
+
+      mode = "count-is-error";
+      const driveIsErr = await runVerifyAsync(["drive", "stage-a"], env);
+      expect(driveIsErr.status).not.toBe(0);
+
+      mode = "count-empty";
+      const driveEmpty = await runVerifyAsync(["drive", "stage-a"], env);
+      expect(driveEmpty.status).not.toBe(0);
+
+      mode = "count-nonzero-failed";
+      const driveNonZero = await runVerifyAsync(["drive", "stage-a"], env);
+      expect(driveNonZero.status).not.toBe(0);
+
+      mode = "count-ok";
+      const driveOk = await runVerifyAsync(["drive", "stage-a"], env);
+      expect(driveOk.status, `${driveOk.stdout}\n${driveOk.stderr}`).toBe(0);
+    } finally {
+      await new Promise<void>((done) => webServer.close(() => done()));
+      await new Promise<void>((done) => mcpServer.close(() => done()));
+      rmSync(tempBase, { recursive: true, force: true });
+    }
+  });
+
+  it("allows drive observability-and-headers in Stage A without dist/ and records a single 000 status when curl fails to connect", async () => {
+    const tempBase = mkdtempSync(join(tmpdir(), "verify-harness-obs-and-000-"));
+    const fakeRootWithoutDist = join(tempBase, "repo-no-dist");
+    const evidenceDir = join(tempBase, "evidence");
+    const stateDir = join(tempBase, "state");
+    mkdirSync(fakeRootWithoutDist, { recursive: true });
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(stateDir, "stage.env"), "VERIFY_ACTIVE_STAGE=stage-a\n", "utf8");
+
+    const stageAServer: HttpServer = createHttpServer((req, res) => {
+      const requestId =
+        typeof req.headers["x-request-id"] === "string" ? req.headers["x-request-id"] : "req_gen";
+      if (req.url === "/health") {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "cache-control": "no-cache, no-store, must-revalidate",
+        });
+        res.end(JSON.stringify({ status: "ok", timestamp: new Date().toISOString() }));
+        return;
+      }
+      if (req.url === "/showcase") {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "x-request-id": requestId,
+        });
+        res.end("<!doctype html><html><body><h1>Showcase</h1></body></html>");
+        return;
+      }
+      if (req.url === "/otlp/v1/traces" && req.method === "POST") {
+        res.writeHead(404);
+        res.end("Not Found");
+        return;
+      }
+      if (req.url === "/api/health") {
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "BAD_GATEWAY", message: "offline" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((done) => stageAServer.listen(0, "127.0.0.1", () => done()));
+    const addr = stageAServer.address();
+    if (addr === null || typeof addr === "string") {
+      throw new Error("Expected numeric port");
+    }
+
+    const unreachablePort = await allocateFreePort();
+
+    try {
+      // 1. Stage A drive observability-and-headers succeeds even when dist/ does not exist
+      const obsDrive = await runVerifyAsync(["drive", "observability-and-headers"], {
+        ...process.env,
+        VERIFY_ROOT: fakeRootWithoutDist,
+        WEB_PORT: String(addr.port),
+        API_URL: "http://127.0.0.1:1",
+        VERIFY_EVIDENCE_DIR: evidenceDir,
+        VERIFY_STATE_DIR: stateDir,
+      });
+      expect(obsDrive.status, `${obsDrive.stdout}\n${obsDrive.stderr}`).toBe(0);
+
+      // 2. Unreachable port records single "000" (never duplicated "000 000") in summary.tsv
+      const offlineEvidence = join(tempBase, "evidence-offline");
+      const offlineDrive = await runVerifyAsync(["drive", "observability-and-headers"], {
+        ...process.env,
+        VERIFY_ROOT: fakeRootWithoutDist,
+        WEB_PORT: String(unreachablePort),
+        API_URL: "http://127.0.0.1:1",
+        VERIFY_EVIDENCE_DIR: offlineEvidence,
+        VERIFY_STATE_DIR: stateDir,
+      });
+      expect(offlineDrive.status).not.toBe(0);
+
+      const bundles = readdirSync(offlineEvidence).filter((name) =>
+        /^\d{8}T\d{6}Z-observability-and-headers$/.test(name),
+      );
+      expect(bundles.length).toBe(1);
+      const summaryTsv = readFileSync(
+        join(offlineEvidence, bundles[0] as string, "summary.tsv"),
+        "utf8",
+      );
+      expect(summaryTsv).toContain("status=000)");
+      expect(summaryTsv).not.toContain("000 000");
+      expect(summaryTsv).not.toContain("000\n000");
+    } finally {
+      await new Promise<void>((done) => stageAServer.close(() => done()));
       rmSync(tempBase, { recursive: true, force: true });
     }
   });

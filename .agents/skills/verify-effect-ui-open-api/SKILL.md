@@ -29,7 +29,7 @@ VERIFY_REQUIRE_API=1 "$HARNESS" drive stage-b
 "$HARNESS" drive all
 ```
 
-Configurable environment variables: `WEB_HOST` (`127.0.0.1`), `WEB_PORT` (`3000`), `DEVTOOLS_HOST` (`127.0.0.1`), `DEVTOOLS_PORT` (`4774`), `API_URL` (`http://127.0.0.1:9999`), `VERIFY_REQUIRE_API` (`0` default; set `1` to fail fast if `hono-open-api` is offline), `VERIFY_EVIDENCE_DIR` (`.verification`), `VERIFY_STATE_DIR` (`.verification/.state`), `VERIFY_TIMEOUT_SECONDS` (`30`).
+Configurable environment variables: `WEB_HOST` (`127.0.0.1`), `WEB_PORT` (`3000`), `DEVTOOLS_PORT` (`4774`, always bound on loopback `127.0.0.1`), `API_URL` (`http://127.0.0.1:9999`), `VERIFY_REQUIRE_API` (`0` default; set `1` to fail fast if `hono-open-api` is offline), `VERIFY_EVIDENCE_DIR` (`.verification`), `VERIFY_STATE_DIR` (`.verification/.state`), `VERIFY_TIMEOUT_SECONDS` (`30`).
 
 ## Phase 1: Launch (Fail Fast on Offline Backend & Busy Ports)
 

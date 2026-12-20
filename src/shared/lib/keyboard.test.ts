@@ -63,10 +63,20 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
 
       const roleTextbox = document.createElement("div");
       roleTextbox.setAttribute("role", "textbox");
+      const roleTextboxChild = document.createElement("span");
+      const roleTextboxText = document.createTextNode("editable");
+      roleTextboxChild.append(roleTextboxText);
+      roleTextbox.append(roleTextboxChild);
+
       const roleSearchbox = document.createElement("div");
       roleSearchbox.setAttribute("role", "searchbox");
+      const roleSearchboxChild = document.createElement("span");
+      roleSearchbox.append(roleSearchboxChild);
+
       const roleCombobox = document.createElement("button");
       roleCombobox.setAttribute("role", "combobox");
+      const roleComboboxLabel = document.createElement("span");
+      roleCombobox.append(roleComboboxLabel);
 
       document.body.append(
         bareEditable,
@@ -90,8 +100,12 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
       expect(isEditableTarget(islandChild)).toBe(false);
 
       expect(isEditableTarget(roleTextbox)).toBe(true);
+      expect(isEditableTarget(roleTextboxChild)).toBe(true);
+      expect(isEditableTarget(roleTextboxText)).toBe(true);
       expect(isEditableTarget(roleSearchbox)).toBe(true);
+      expect(isEditableTarget(roleSearchboxChild)).toBe(true);
       expect(isEditableTarget(roleCombobox)).toBe(true);
+      expect(isEditableTarget(roleComboboxLabel)).toBe(true);
     });
 
     it("evaluates real dispatched KeyboardEvent targets on editable vs non-editable controls", () => {
@@ -121,7 +135,7 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
   });
 
   describe("hasOpenModalDialog", { concurrent: false }, () => {
-    it("detects open modal dialogs, alertdialogs, and open native dialog elements", () => {
+    it("detects open modal dialogs, alertdialogs, and modal native dialog elements", () => {
       expect(hasOpenModalDialog()).toBe(false);
 
       const modalDialog = document.createElement("div");
@@ -141,20 +155,37 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
 
       alertDialog.remove();
 
-      const bareRoleDialog = document.createElement("div");
-      bareRoleDialog.setAttribute("role", "dialog");
-      document.body.append(bareRoleDialog);
+      const nativeModalDialog = document.createElement("dialog");
+      nativeModalDialog.setAttribute("open", "");
+      nativeModalDialog.setAttribute("aria-modal", "true");
+      document.body.append(nativeModalDialog);
       expect(hasOpenModalDialog()).toBe(true);
 
-      bareRoleDialog.remove();
+      nativeModalDialog.remove();
 
-      const nativeDialog = document.createElement("dialog");
-      nativeDialog.setAttribute("open", "");
-      document.body.append(nativeDialog);
+      const nativeShowModalDialog = document.createElement("dialog");
+      nativeShowModalDialog.setAttribute("open", "");
+      const originalMatches = nativeShowModalDialog.matches.bind(nativeShowModalDialog);
+      nativeShowModalDialog.matches = (selector: string) =>
+        selector === ":modal" ? true : originalMatches(selector);
+      document.body.append(nativeShowModalDialog);
       expect(hasOpenModalDialog()).toBe(true);
+      expect(isTopmostModalDialog(nativeShowModalDialog)).toBe(true);
+
+      nativeShowModalDialog.setAttribute("aria-modal", "false");
+      expect(hasOpenModalDialog()).toBe(false);
     });
 
-    it("ignores non-modal toasts (aria-modal=false) and closed, hidden, or inert dialogs", () => {
+    it("ignores non-modal Popover/DatePicker/Dialog(modal:false) overlays, plain <dialog open>, toasts, and closed/hidden/inert dialogs", () => {
+      const popoverDialog = document.createElement("div");
+      popoverDialog.setAttribute("role", "dialog");
+
+      const nonModalAlertDialog = document.createElement("div");
+      nonModalAlertDialog.setAttribute("role", "alertdialog");
+
+      const plainOpenNativeDialog = document.createElement("dialog");
+      plainOpenNativeDialog.setAttribute("open", "");
+
       const toastDialog = document.createElement("div");
       toastDialog.setAttribute("role", "dialog");
       toastDialog.setAttribute("aria-modal", "false");
@@ -165,6 +196,7 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
 
       const closedNativeDialog = document.createElement("dialog");
       closedNativeDialog.setAttribute("role", "dialog");
+      closedNativeDialog.setAttribute("aria-modal", "true");
 
       const nonModalOpenNativeDialog = document.createElement("dialog");
       nonModalOpenNativeDialog.setAttribute("open", "");
@@ -184,17 +216,20 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
 
       const ariaHiddenDialog = document.createElement("div");
       ariaHiddenDialog.setAttribute("role", "dialog");
+      ariaHiddenDialog.setAttribute("aria-modal", "true");
       ariaHiddenDialog.setAttribute("aria-hidden", "true");
 
       const ariaHiddenAncestor = document.createElement("div");
       ariaHiddenAncestor.setAttribute("aria-hidden", "true");
       const dialogInAriaHidden = document.createElement("div");
       dialogInAriaHidden.setAttribute("role", "alertdialog");
+      dialogInAriaHidden.setAttribute("aria-modal", "true");
       ariaHiddenAncestor.append(dialogInAriaHidden);
 
-      const dataStateClosed = document.createElement("div");
-      dataStateClosed.setAttribute("role", "dialog");
-      dataStateClosed.setAttribute("data-state", "closed");
+      const dataOpenFalseDialog = document.createElement("div");
+      dataOpenFalseDialog.setAttribute("role", "dialog");
+      dataOpenFalseDialog.setAttribute("aria-modal", "true");
+      dataOpenFalseDialog.setAttribute("data-open", "false");
 
       const keepMountedClosed = document.createElement("div");
       keepMountedClosed.setAttribute("role", "dialog");
@@ -204,25 +239,32 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
 
       const displayNoneDialog = document.createElement("div");
       displayNoneDialog.setAttribute("role", "dialog");
+      displayNoneDialog.setAttribute("aria-modal", "true");
       displayNoneDialog.style.display = "none";
 
       const displayNoneAncestor = document.createElement("div");
       displayNoneAncestor.style.display = "none";
       const dialogInDisplayNone = document.createElement("div");
       dialogInDisplayNone.setAttribute("role", "dialog");
+      dialogInDisplayNone.setAttribute("aria-modal", "true");
       displayNoneAncestor.append(dialogInDisplayNone);
 
       const visibilityHiddenDialog = document.createElement("div");
       visibilityHiddenDialog.setAttribute("role", "dialog");
+      visibilityHiddenDialog.setAttribute("aria-modal", "true");
       visibilityHiddenDialog.style.visibility = "hidden";
 
       const visibilityHiddenAncestor = document.createElement("div");
       visibilityHiddenAncestor.style.visibility = "hidden";
       const dialogInVisibilityHidden = document.createElement("div");
       dialogInVisibilityHidden.setAttribute("role", "dialog");
+      dialogInVisibilityHidden.setAttribute("aria-modal", "true");
       visibilityHiddenAncestor.append(dialogInVisibilityHidden);
 
       document.body.append(
+        popoverDialog,
+        nonModalAlertDialog,
+        plainOpenNativeDialog,
         toastDialog,
         toastAlertDialog,
         closedNativeDialog,
@@ -231,7 +273,7 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
         hiddenAncestor,
         ariaHiddenDialog,
         ariaHiddenAncestor,
-        dataStateClosed,
+        dataOpenFalseDialog,
         keepMountedClosed,
         displayNoneDialog,
         displayNoneAncestor,
@@ -261,7 +303,8 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
       const regularDiv = document.createElement("div");
       const closedDialog = document.createElement("div");
       closedDialog.setAttribute("role", "dialog");
-      closedDialog.setAttribute("data-state", "closed");
+      closedDialog.setAttribute("aria-modal", "true");
+      closedDialog.setAttribute("data-open", "false");
       document.body.append(regularDiv, closedDialog);
 
       expect(isTopmostModalDialog(null)).toBe(false);
@@ -312,7 +355,7 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
       expect(isTopmostModalDialog(outerDialog)).toBe(true);
     });
 
-    it("does not allow a non-modal toast (aria-modal=false) rendered later to steal topmost status", () => {
+    it("does not allow a non-modal toast (aria-modal=false) or Popover/DatePicker (omitted aria-modal) rendered later to steal topmost status", () => {
       const modalDialog = document.createElement("div");
       modalDialog.setAttribute("role", "dialog");
       modalDialog.setAttribute("aria-modal", "true");
@@ -321,10 +364,18 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
       toastOverlay.setAttribute("role", "alertdialog");
       toastOverlay.setAttribute("aria-modal", "false");
 
-      document.body.append(modalDialog, toastOverlay);
+      const popoverOverlay = document.createElement("div");
+      popoverOverlay.setAttribute("role", "dialog");
+
+      const plainNativeDialog = document.createElement("dialog");
+      plainNativeDialog.setAttribute("open", "");
+
+      document.body.append(modalDialog, toastOverlay, popoverOverlay, plainNativeDialog);
 
       expect(isTopmostModalDialog(modalDialog)).toBe(true);
       expect(isTopmostModalDialog(toastOverlay)).toBe(false);
+      expect(isTopmostModalDialog(popoverOverlay)).toBe(false);
+      expect(isTopmostModalDialog(plainNativeDialog)).toBe(false);
     });
 
     it("respects explicit container root scoping when comparing stacked dialogs", () => {
