@@ -167,3 +167,24 @@ describe("Ticket #33 strict Biome CI, Node 24 pinning, Coding Standards, and age
     expect(glossary).toContain("**FSD Layer**:");
   });
 });
+
+describe("Ticket #35 Vitest unit/server project split contracts", () => {
+  it("defines socket-free unit and loopback server Vitest projects preserving concurrent execution and test scripts", () => {
+    const pkg = JSON.parse(readRepoFile("package.json")) as {
+      readonly scripts: Readonly<Record<string, string>>;
+    };
+
+    expect(pkg.scripts.test).toBe("vitest run");
+    expect(pkg.scripts["test:unit"]).toBe("vitest run --project unit");
+    expect(pkg.scripts["test:server"]).toBe("vitest run --project server");
+    expect(pkg.scripts["test:fuzz"]).toContain("EFFECT_UI_TEST_FLUSH=first");
+    expect(pkg.scripts["test:fuzz"]).toContain("EFFECT_UI_TEST_FLUSH=last");
+
+    const vitestConfig = readRepoFile("vitest.config.ts");
+    expect(vitestConfig).toContain("projects:");
+    expect(vitestConfig).toContain('name: "unit"');
+    expect(vitestConfig).toContain('name: "server"');
+    expect(vitestConfig).toContain("concurrent: true");
+    expect(vitestConfig).toContain("src/app/server.contract.test.ts");
+  });
+});
