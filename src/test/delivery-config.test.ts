@@ -94,3 +94,76 @@ describe("Ticket #29 delivery, CI, governance, and verification contracts (ADR-0
     expect(skillMd).toContain(".verification/");
   });
 });
+
+describe("Ticket #33 strict Biome CI, Node 24 pinning, Coding Standards, and agent docs contracts", () => {
+  it("pins Node 24 via root .node-version and preserves worktree-safe prepare hook installation", () => {
+    expect(existsSync(resolve(ROOT, ".node-version")), "Missing .node-version").toBe(true);
+    expect(readRepoFile(".node-version").trim()).toBe("24");
+
+    const pkg = JSON.parse(readRepoFile("package.json")) as {
+      readonly scripts: Readonly<Record<string, string>>;
+    };
+    expect(pkg.scripts.prepare).toContain("test -d .git || test -f .git");
+    expect(pkg.scripts.prepare).toContain("lefthook install");
+  });
+
+  it("enforces --error-on-warnings across lint, lefthook, and CI while excluding CHANGELOG.md and preserving Biome Grit plugins", () => {
+    const biome = JSON.parse(readRepoFile("biome.json")) as {
+      readonly files: { readonly includes: ReadonlyArray<string> };
+      readonly plugins: ReadonlyArray<{ readonly path: string }>;
+      readonly linter: {
+        readonly rules: {
+          readonly nursery: { readonly useTailwindSortedClasses: string };
+        };
+      };
+    };
+
+    expect(biome.files.includes).toContain("!!CHANGELOG.md");
+    expect(biome.linter.rules.nursery.useTailwindSortedClasses).toBe("off");
+    expect(biome.plugins.map((p) => p.path)).toEqual([
+      "./biome-plugins/no-import-meta-env.grit",
+      "./biome-plugins/no-test-mocking.grit",
+    ]);
+
+    const pkg = JSON.parse(readRepoFile("package.json")) as {
+      readonly scripts: Readonly<Record<string, string>>;
+    };
+    expect(pkg.scripts.lint).toContain("biome check");
+    expect(pkg.scripts.lint).toContain("--error-on-warnings");
+
+    const lefthook = readRepoFile("lefthook.yml");
+    expect(lefthook).toMatch(/biome check[^\n]*--error-on-warnings/);
+
+    const ci = readRepoFile(".github/workflows/ci.yml");
+    expect(ci).toMatch(/biome ci[^\n]*--error-on-warnings/);
+  });
+
+  it("provides a TEA/Effect UI CODING_STANDARDS.md checklist linked from AGENTS.md with offline Corepack fallback guidance", () => {
+    expect(existsSync(resolve(ROOT, "CODING_STANDARDS.md")), "Missing CODING_STANDARDS.md").toBe(
+      true,
+    );
+
+    const standards = readRepoFile("CODING_STANDARDS.md");
+    expect(standards).toMatch(/route|param/i);
+    expect(standards).toMatch(/identity transition/i);
+    expect(standards).toMatch(/deferred-mutation|undo/i);
+    expect(standards).toMatch(/modal.*keyboard|keyboard.*stacking/i);
+    expect(standards).toMatch(/listbox.*pointer|pointer.*focus/i);
+    expect(standards).toMatch(/stream.*cancellation|command.*cancellation/i);
+
+    const agents = readRepoFile("AGENTS.md");
+    expect(agents).toContain("CODING_STANDARDS.md");
+    expect(agents).toMatch(/corepack/i);
+    expect(agents).toMatch(/offline/i);
+  });
+
+  it("documents REST PR patching and clean Markdown spec export in issue-tracker docs and defines Coding Standards in GLOSSARY.md", () => {
+    const issueTracker = readRepoFile("docs/agents/issue-tracker.md");
+    expect(issueTracker).toContain("gh api -X PATCH");
+    expect(issueTracker).toContain("--jq .body");
+
+    const glossary = readRepoFile("GLOSSARY.md");
+    expect(glossary).toContain("**Coding Standards**:");
+    expect(glossary).toContain("**FSD Layer**:");
+  });
+});
