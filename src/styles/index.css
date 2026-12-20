@@ -1,5 +1,5 @@
 /* src/styles/index.css */
-@import "tailwindcss";
+@import "tailwindcss" source("../");
 @import "./theme.css";
 
 @custom-variant dark (&:is(.dark *));

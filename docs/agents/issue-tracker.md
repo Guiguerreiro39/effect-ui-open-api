@@ -6,6 +6,7 @@ Issues and specs for this repo live as GitHub issues in `Guiguerreiro39/effect-u
 
 - **Create an issue**: `gh issue create --repo Guiguerreiro39/effect-ui-open-api --title "..." --body "..."`. Use a heredoc for multi-line bodies.
 - **Read an issue**: `gh issue view <number> --repo Guiguerreiro39/effect-ui-open-api --json number,title,body,labels,comments`.
+- **Export a clean Markdown spec / issue body**: `gh issue view <number> --repo Guiguerreiro39/effect-ui-open-api --json body --jq .body` (avoids TTY/ANSI formatting noise when saving specs or tickets to Markdown files).
 - **List issues**: `gh issue list --repo Guiguerreiro39/effect-ui-open-api --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
 - **Make an issue a sub-issue of a parent**: `gh issue create --repo Guiguerreiro39/effect-ui-open-api --parent <parent> ...`, or `gh issue edit <parent> --repo Guiguerreiro39/effect-ui-open-api --add-sub-issue <child>` afterwards (`gh` 2.94+). Older `gh`: `gh api --method POST repos/Guiguerreiro39/effect-ui-open-api/issues/<parent>/sub_issues -F sub_issue_id=<child-db-id>` (database id, as in **Blocking** below). Without sub-issues, put `Part of #<parent>` at the top of the child body.
 - **Blocking**: GitHub's **native issue dependencies**, the canonical, UI-visible representation. Add an edge with `gh issue create --blocked-by <n>,<n> ...` or `gh issue edit <child> --add-blocked-by <blocker>` (`gh` 2.94+). Older `gh`: `gh api --method POST repos/Guiguerreiro39/effect-ui-open-api/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`, where `<blocker-db-id>` is the blocker's numeric **database id** (`gh api repos/Guiguerreiro39/effect-ui-open-api/issues/<n> --jq .id`, _not_ the `#number` or `node_id`). Where dependencies aren't available, fall back to a `Blocked by: #<n>, #<n>` line at the top of the child body. A ticket is unblocked when every blocker is closed.
@@ -27,6 +28,7 @@ When set to `yes`, PRs run through the same labels and states as issues, using t
 - **Read a PR**: `gh pr view <number>`, then `gh pr view <number> --comments` (off a TTY, `--comments` prints only the comments, not the body), and `gh pr diff <number>` for the diff.
 - **List external PRs for triage**: `gh api --paginate 'repos/{owner}/{repo}/pulls?state=open' --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR") | not) | {number, title, author: .user.login, author_association, labels: [.labels[].name]}'`.
 - **Comment / label / close**: `gh pr comment`, `gh pr edit --add-label`/`--remove-label`, `gh pr close`.
+- **Patch a PR title or body via REST**: `gh api -X PATCH repos/Guiguerreiro39/effect-ui-open-api/pulls/<number> -f title="..." -f body="..."` (or `-F body=@pr-body.md` for multi-line bodies). Prefer this over `gh pr edit` when classic tokens lack the GraphQL `read:project` scope.
 
 GitHub shares one number space across issues and PRs, so a bare `#42` may be either: resolve with `gh pr view 42` and fall back to `gh issue view 42`.
 

@@ -6,6 +6,8 @@ Full-stack, zero-React frontend starter built on Feature-Sliced Design (`app` â†
 
 - Domain vocabulary: [`GLOSSARY.md`](./GLOSSARY.md)
 - Design system tokens & presets: [`DESIGN.md`](./DESIGN.md)
+- Development & full-stack E2E guide: [`docs/development.md`](./docs/development.md)
+- Deployment & Coolify Compose guide: [`docs/deployment.md`](./docs/deployment.md)
 - Architectural decisions: [`docs/adr/`](./docs/adr/) (`0001`â€“`0011`)
 - Runtime verification skill: [`.agents/skills/verify-effect-ui-open-api/SKILL.md`](./.agents/skills/verify-effect-ui-open-api/SKILL.md)
 
@@ -29,7 +31,8 @@ The dev server listens on `http://localhost:3000` (with `@effect/ui-devtools` MC
 | `pnpm typecheck` | Run `tsc --noEmit` with `@effect/language-service` |
 | `pnpm lint` / `pnpm lint:fix` | Run Biome 2.6+ checks & GritQL plugins |
 | `pnpm test` / `pnpm test:fuzz` | Run Vitest 5 suite (`queued`, plus deterministic `first`/`last` render-timing fuzzing) |
-| `pnpm generate:api` / `pnpm sync:openapi` | Generate OpenAPI HTTP client from `openapi.json` + `openapi.patch.json` |
+| `pnpm generate:api` / `pnpm sync:openapi` | Generate OpenAPI HTTP client from `openapi.json` + `openapi.patch.json` (or fetch from live backend `/doc`) |
+| `pnpm sync:openapi:dump` | Port-free Contract Dump sync from `API_DIR` (default `../hono-open-api`) + regenerate Effect `HttpClient` |
 | `pnpm verify:replay <wire-log.json>` | Replay DevTools wire logs offline via `Story.fromLog` on Node 24+ |
 | `pnpm upgrade:effect-ui <sha>` | Atomically bump `pkg.pr.new`-pinned `@effect/ui*` snapshots |
 | `pnpm setup:ruleset` | Apply `docs/github-ruleset.json` to GitHub via `gh` CLI |
@@ -41,4 +44,4 @@ docker compose config --quiet
 docker compose up --build
 ```
 
-The 5-stage `node:24-slim` non-root (`USER node`) `Dockerfile` strips all `.map` files before runtime, embeds 0 bytes of `@effect/ui-devtools`, and serves `/health`, conditional `/otlp`, `/assets`, `/api/*` + `/_storage/*` streaming proxy, and per-request SSR on port `3000`.
+The 5-stage `node:24-slim` non-root (`USER node`) `Dockerfile` strips all `.map` files before runtime, embeds 0 bytes of `@effect/ui-devtools`, and serves `/health`, conditional `/otlp`, `/assets`, `/api/*` + `/_storage/*` streaming proxy, and per-request SSR on port `3000`. See [`docs/deployment.md`](./docs/deployment.md) for Coolify Compose integration and opt-in webhook deployment via `.github/workflows/deploy-coolify.yml`.

@@ -1,0 +1,107 @@
+name: Deploy to Coolify
+
+on:
+  workflow_call:
+    inputs:
+      force:
+        description: "Force rebuild/redeploy without cache"
+        required: false
+        type: boolean
+        default: false
+      tag:
+        description: "Release tag or image version being deployed"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      COOLIFY_WEBHOOK_URL:
+        description: "Coolify deploy webhook URL"
+        required: false
+      COOLIFY_TOKEN:
+        description: "Coolify API bearer token"
+        required: false
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force rebuild/redeploy without cache"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-coolify-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Trigger Coolify Webhook
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Coolify deployment (opt-in)
+        env:
+          COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          DEPLOY_FORCE: ${{ inputs.force }}
+          DEPLOY_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${COOLIFY_WEBHOOK_URL:-}" ] || [ -z "${COOLIFY_TOKEN:-}" ]; then
+            echo "::notice::Skipping Coolify deploy: COOLIFY_WEBHOOK_URL and/or COOLIFY_TOKEN secrets are not configured."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "Skipped Coolify deploy because \`COOLIFY_WEBHOOK_URL\` and/or \`COOLIFY_TOKEN\` secrets are unset." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          DEPLOY_URL="$COOLIFY_WEBHOOK_URL"
+          if [ "${DEPLOY_FORCE:-false}" = "true" ]; then
+            case "$DEPLOY_URL" in
+              *"force=false"*)
+                DEPLOY_URL="${DEPLOY_URL/force=false/force=true}"
+                ;;
+              *"force=true"*)
+                ;;
+              *"?"*)
+                DEPLOY_URL="${DEPLOY_URL}&force=true"
+                ;;
+              *)
+                DEPLOY_URL="${DEPLOY_URL}?force=true"
+                ;;
+            esac
+          fi
+
+          BODY_FILE="$(mktemp)"
+          trap 'rm -f "$BODY_FILE"' EXIT
+
+          HTTP_STATUS="$(curl -sS --max-time 30 -o "$BODY_FILE" -w '%{http_code}' \
+            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            "$DEPLOY_URL")" || {
+            CURL_EXIT=$?
+            echo "::error::Coolify deploy webhook request failed (curl exit code ${CURL_EXIT})." >&2
+            exit 1
+          }
+
+          case "$HTTP_STATUS" in
+            [0-9][0-9][0-9]) ;;
+            *)
+              echo "::error::Coolify deploy webhook returned unexpected status '${HTTP_STATUS}'." >&2
+              cat "$BODY_FILE" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "::error::Coolify deploy webhook returned HTTP ${HTTP_STATUS}." >&2
+            cat "$BODY_FILE" >&2
+            exit 1
+          fi
+
+          if [ -n "${DEPLOY_TAG:-}" ]; then
+            echo "Coolify deploy triggered for ${DEPLOY_TAG} (HTTP ${HTTP_STATUS}, force=${DEPLOY_FORCE:-false})."
+          else
+            echo "Coolify deploy triggered (HTTP ${HTTP_STATUS}, force=${DEPLOY_FORCE:-false})."
+          fi

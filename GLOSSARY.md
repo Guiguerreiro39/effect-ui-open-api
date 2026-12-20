@@ -44,6 +44,10 @@ _Avoid_: Polling query, websocket channel, raw event stream
 A three-step file transfer workflow in which the API issues a temporary signed storage URL for a pending file record, the client uploads raw bytes directly to object storage without API credentials, and the API verifies the stored object before promoting it to ready.
 _Avoid_: Two-step upload, chunked upload, direct S3 upload
 
+**Contract Dump**:
+A port-free OpenAPI specification export produced by `hono-open-api`'s `openapi:dump` command and consumed by `pnpm sync:openapi:dump` (`scripts/sync-openapi-dump.sh`) to atomically update `./openapi.json` and regenerate the typed Effect `HttpClient` without starting a live backend server.
+_Avoid_: Live schema scrape, manual spec copy, mock OpenAPI spec
+
 ### Design System & UI
 
 **Design Token**:
@@ -71,3 +75,11 @@ _Avoid_: Mock suite, MSW setup, test stubs
 **Workbench Case**:
 A named, declarative component state fixture shared between automated integration tests and the interactive isolated component preview workbench.
 _Avoid_: Storybook story, mock fixture, preview stub
+
+**Coding Standards**:
+The repository's human-judgement review checklist (`CODING_STANDARDS.md`) capturing stateful TEA and Effect UI correctness rules—such as route/param identity transitions, deferred-mutation undo stores, modal and keyboard stacking, listbox pointer focus, and Effect stream or command cancellation—that automated linters cannot enforce.
+_Avoid_: Style guide, linter rules, formatting rules
+
+**Verification Harness**:
+The Bash 3.2-safe executable runtime verification script (`.agents/skills/verify-effect-ui-open-api/verify.sh`) exposing `launch`, `doctor`, `drive <feature>`, and `cleanup` across Stage A (`vite dev` + `@effect/ui-devtools` MCP) and Stage B (`node dist/server/index.js`), enforcing busy-port refusal, detached PID-group teardown, strictly read-only health probes, private cookie-jar isolation, timestamped evidence bundles, and zero `@effect/ui-devtools` bytes in production artifacts.
+_Avoid_: Smoke script, ad-hoc curl checklist, manual verification commands

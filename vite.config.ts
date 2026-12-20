@@ -1,6 +1,17 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type PluginOption, type UserConfig } from "vite";
 
+function parseOptionalPort(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    return undefined;
+  }
+  return parsed;
+}
+
 export default defineConfig(async ({ command, isSsrBuild }) => {
   const plugins: Array<PluginOption> = [tailwindcss()];
 
@@ -9,12 +20,14 @@ export default defineConfig(async ({ command, isSsrBuild }) => {
       import("@effect/ui/html/HtmlServerVite"),
       import("@effect/ui-devtools/node/DevToolsVite"),
     ]);
+    const devtoolsPort = parseOptionalPort(process.env.DEVTOOLS_PORT);
 
     plugins.push(
       htmlServer({
         entry: "/src/app/entry-dev.ts",
       }),
       DevToolsVite.plugin({
+        ...(devtoolsPort !== undefined ? { port: devtoolsPort } : {}),
         dispatch: true,
         fields: ["requestId", "taskId", "uploadId"],
         workbench: {
