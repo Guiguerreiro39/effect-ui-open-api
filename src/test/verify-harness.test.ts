@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
-import { isProcessGroupAlive, VERIFY_SCRIPT } from "./verify-harness.helpers.ts";
+import { isProcessGroupAlive, runVerifyAsync, VERIFY_SCRIPT } from "./verify-harness.helpers.ts";
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -63,7 +63,7 @@ describe("Verification Harness script contracts (Ticket #37)", () => {
     expect(invalid.stderr).toMatch(/usage|unknown/i);
   });
 
-  it("cleanup terminates only recorded process groups, removes private state, preserves evidence, and is idempotent", () => {
+  it("cleanup terminates only recorded process groups, removes private state, preserves evidence, and is idempotent", async () => {
     const tempBase = mkdtempSync(join(tmpdir(), "verify-harness-cleanup-"));
     const evidenceDir = join(tempBase, "evidence");
     const stateDir = join(tempBase, "state");
@@ -79,6 +79,9 @@ describe("Verification Harness script contracts (Ticket #37)", () => {
     const recorded = spawn("/bin/bash", ["-c", "sleep 60 & wait"], {
       detached: true,
       stdio: "ignore",
+    });
+    const recordedExited = new Promise<void>((resolve) => {
+      recorded.once("exit", () => resolve());
     });
     const unrelated = spawn("/bin/sleep", ["60"], {
       detached: true,
@@ -107,11 +110,12 @@ describe("Verification Harness script contracts (Ticket #37)", () => {
         VERIFY_STATE_DIR: stateDir,
       };
 
-      const res = spawnSync("/bin/bash", [VERIFY_SCRIPT, "cleanup"], {
-        encoding: "utf8",
-        env,
-      });
+      // Run cleanup asynchronously so Node's event loop reaps the terminated
+      // child immediately on Linux instead of leaving an unreaped zombie while
+      // spawnSync blocks SIGCHLD handling.
+      const res = await runVerifyAsync(["cleanup"], env);
       expect(res.status, res.stderr).toBe(0);
+      await recordedExited;
 
       // Recorded process group must be gone, unrelated process must still be alive
       expect(isProcessGroupAlive(recordedPid)).toBe(false);
@@ -123,10 +127,7 @@ describe("Verification Harness script contracts (Ticket #37)", () => {
       expect(readFileSync(summaryPath, "utf8")).toContain("health\tPASS");
 
       // Idempotent second cleanup call
-      const second = spawnSync("/bin/bash", [VERIFY_SCRIPT, "cleanup"], {
-        encoding: "utf8",
-        env,
-      });
+      const second = await runVerifyAsync(["cleanup"], env);
       expect(second.status, second.stderr).toBe(0);
     } finally {
       if (recorded.pid !== undefined) {

@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -13,28 +13,7 @@ import { createServer as createNetServer, type Server as NetServer } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
-import { isProcessGroupAlive, VERIFY_SCRIPT } from "./verify-harness.helpers.ts";
-
-async function runVerifyAsync(
-  args: ReadonlyArray<string>,
-  env: NodeJS.ProcessEnv,
-): Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }> {
-  return await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn("/bin/bash", [VERIFY_SCRIPT, ...args], { env });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.once("error", rejectPromise);
-    child.once("close", (status) => {
-      resolvePromise({ status, stdout, stderr });
-    });
-  });
-}
+import { isProcessGroupAlive, runVerifyAsync, VERIFY_SCRIPT } from "./verify-harness.helpers.ts";
 
 async function listenEphemeralTcp(): Promise<{
   readonly server: NetServer;
