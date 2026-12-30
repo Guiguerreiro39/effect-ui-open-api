@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "@effect/vitest";
-import { hasOpenModalDialog, isEditableTarget, isTopmostModalDialog } from "#shared/lib/keyboard";
+import {
+  hasNavigationModifier,
+  hasOpenModalDialog,
+  isEditableTarget,
+  isTopmostModalDialog,
+} from "#shared/lib/keyboard";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -397,6 +402,33 @@ describe("shared/lib/keyboard", { concurrent: false }, () => {
       expect(isTopmostModalDialog(dialogA)).toBe(false);
       expect(isTopmostModalDialog(dialogB)).toBe(true);
       expect(isTopmostModalDialog(dialogA, containerA)).toBe(true);
+    });
+  });
+
+  describe("hasNavigationModifier", { concurrent: false }, () => {
+    it("returns true when metaKey, ctrlKey, altKey, or any combination is active", () => {
+      expect(hasNavigationModifier({ metaKey: true, ctrlKey: false, altKey: false })).toBe(true);
+      expect(hasNavigationModifier({ metaKey: false, ctrlKey: true, altKey: false })).toBe(true);
+      expect(hasNavigationModifier({ metaKey: false, ctrlKey: false, altKey: true })).toBe(true);
+      expect(hasNavigationModifier({ metaKey: true, ctrlKey: true, altKey: false })).toBe(true);
+      expect(hasNavigationModifier({ metaKey: true, ctrlKey: false, altKey: true })).toBe(true);
+      expect(hasNavigationModifier({ metaKey: false, ctrlKey: true, altKey: true })).toBe(true);
+      expect(hasNavigationModifier({ metaKey: true, ctrlKey: true, altKey: true })).toBe(true);
+    });
+
+    it("returns false when no navigation modifier is active, including shiftKey alone", () => {
+      expect(hasNavigationModifier({ metaKey: false, ctrlKey: false, altKey: false })).toBe(false);
+      expect(
+        hasNavigationModifier({
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: true,
+        } as KeyboardEvent),
+      ).toBe(false);
+      expect(
+        hasNavigationModifier(new KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true })),
+      ).toBe(false);
     });
   });
 });

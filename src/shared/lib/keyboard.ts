@@ -198,3 +198,14 @@ export function isTopmostModalDialog(
   const topmost = openDialogs.at(-1);
   return topmost !== undefined && topmost === dialog;
 }
+
+/**
+ * Returns `true` when any browser navigation modifier (`Meta`, `Ctrl`, or `Alt`)
+ * is active so `ArrowLeft`/`ArrowRight`/`Home`/`End` handlers do not hijack
+ * browser history or OS shortcuts. Keeps `Shift` distinct.
+ */
+export function hasNavigationModifier(
+  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey">,
+): boolean {
+  return event.metaKey || event.ctrlKey || event.altKey;
+}
