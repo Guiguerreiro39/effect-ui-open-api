@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
@@ -308,5 +309,78 @@ describe("Ticket #37 Verification Harness, ADR amendments, and Glossary contract
     const glossary = readGlossary();
     expect(glossary).toContain("**Verification Harness**:");
     expect(glossary).toContain("**FSD Layer**:");
+  });
+});
+
+describe("Spec #39 Wave 2 Kora hardening contracts", () => {
+  it("forwards git pre-push stdin to scripts/check-branch-push.sh via lefthook use_stdin", () => {
+    const lefthook = readRepoFile("lefthook.yml");
+    expect(lefthook).toContain("files: echo scripts/check-branch-push.sh");
+    expect(lefthook).toContain("use_stdin: true");
+    expect(lefthook).toContain("run: bash {files}");
+  });
+
+  it("preserves --ignore-scripts in the Dockerfile prod-deps stage", () => {
+    const dockerfile = readRepoFile("Dockerfile");
+    const prodDepsMatch = dockerfile.match(/FROM base AS prod-deps\n([\s\S]*?)(?:\nFROM |\s*$)/);
+    expect(prodDepsMatch, "Missing prod-deps stage in Dockerfile").not.toBeNull();
+    const prodDepsStage = prodDepsMatch?.[1] ?? "";
+    expect(prodDepsStage).toContain("pnpm install --prod --frozen-lockfile --ignore-scripts");
+  });
+
+  it("hardens deploy-coolify.yml timeouts, drops unused tag input, documents :latest semantics, and validates secret pairing", () => {
+    const deployWorkflow = readRepoFile(".github/workflows/deploy-coolify.yml");
+    expect(deployWorkflow).not.toMatch(/^\s+tag:/m);
+    expect(deployWorkflow).not.toContain("DEPLOY_TAG");
+    expect(deployWorkflow).not.toContain("inputs.tag");
+    expect(deployWorkflow).toContain("curl -sS --connect-timeout 15 --max-time 60");
+    expect(deployWorkflow).toContain(":latest");
+
+    const runSection = deployWorkflow.split("run: |\n")[1] ?? "";
+    const lines = runSection.split("\n");
+    const firstNonEmpty = lines.find((line) => line.trim().length > 0) ?? "";
+    const indent = firstNonEmpty.match(/^\s*/)?.[0] ?? "";
+    const script = lines
+      .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
+      .join("\n");
+
+    const runWithEnv = (env: {
+      readonly COOLIFY_WEBHOOK_URL: string;
+      readonly COOLIFY_TOKEN: string;
+    }) =>
+      spawnSync("bash", ["-c", script], {
+        env: {
+          PATH: process.env.PATH ?? "",
+          COOLIFY_WEBHOOK_URL: env.COOLIFY_WEBHOOK_URL,
+          COOLIFY_TOKEN: env.COOLIFY_TOKEN,
+        },
+        encoding: "utf8",
+      });
+
+    const bothEmpty = runWithEnv({ COOLIFY_WEBHOOK_URL: "", COOLIFY_TOKEN: "" });
+    expect(bothEmpty.status).toBe(0);
+    expect(bothEmpty.stdout).toContain("::notice::");
+
+    const onlyUrl = runWithEnv({
+      COOLIFY_WEBHOOK_URL: "https://coolify.example.com/api/v1/deploy",
+      COOLIFY_TOKEN: "",
+    });
+    expect(onlyUrl.status).toBe(1);
+    expect(onlyUrl.stderr).toContain("::error::");
+
+    const onlyToken = runWithEnv({
+      COOLIFY_WEBHOOK_URL: "",
+      COOLIFY_TOKEN: "test-token",
+    });
+    expect(onlyToken.status).toBe(1);
+    expect(onlyToken.stderr).toContain("::error::");
+  });
+
+  it("drops the unused tag input from release.yml deploy-coolify job while keeping force and secrets", () => {
+    const releaseWorkflow = readRepoFile(".github/workflows/release.yml");
+    const deployJob = releaseWorkflow.split("deploy-coolify:")[1] ?? "";
+    expect(deployJob).not.toMatch(/^\s+tag:/m);
+    expect(deployJob).toContain("force: false");
+    expect(deployJob).toContain("secrets: inherit");
   });
 });

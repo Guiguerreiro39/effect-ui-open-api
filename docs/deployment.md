@@ -103,7 +103,7 @@ Add these two repository (or environment) secrets in GitHub Settings → Secrets
 
 ### Behavior
 
-- **Opt-in by default**: When either `COOLIFY_WEBHOOK_URL` or `COOLIFY_TOKEN` is unset, `deploy-coolify.yml` logs a GitHub Actions notice + job summary and exits `0` without failing the release pipeline.
+- **Opt-in by default**: When **both** `COOLIFY_WEBHOOK_URL` and `COOLIFY_TOKEN` are unset, `deploy-coolify.yml` logs a GitHub Actions notice + job summary and exits `0` without failing the release pipeline. When only one of the two secrets is configured, the workflow fails loudly (`::error::`, `exit 1`) so partial misconfiguration is caught immediately. Coolify webhook redeploys pull `:latest` unless the image tag is manually pinned in Coolify.
 - **Loud failure on non-2xx**: When both secrets are configured, any curl transport failure or non-2xx HTTP status code from Coolify fails the job loudly (`exit 1`) with the HTTP status code and response payload.
 - **Manual deploys & cache busting**: Trigger **Actions → Deploy to Coolify → Run workflow** (`workflow_dispatch`). Check the `force` boolean input to pass `force=true` on the webhook URL and force a fresh pull/redeploy without cache.
 
