@@ -10,6 +10,8 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -200,6 +202,78 @@ describe("scripts/worktree.sh", () => {
       expect(helpRes.status).toBe(0);
       const unknownRes = await runWorktreeScript(repo.dir, ["nope"]);
       expect(unknownRes.status).not.toBe(0);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("preserves node_modules symlink on dirty rm without -f, rejects symlinked worktree dirs, and deduplicates rm slugs", async () => {
+    const repo = makeTempGitRepo();
+    const externalDir = mkdtempSync(join(tmpdir(), "effect-ui-worktree-ext-"));
+    try {
+      const extNodeModules = join(externalDir, "node_modules");
+      mkdirSync(extNodeModules, { recursive: true });
+      const extMarker = join(extNodeModules, "ext.txt");
+      writeFileSync(extMarker, "external\n", "utf8");
+
+      // Dirty rm without -f must fail and preserve the node_modules symlink.
+      const addDirty = await runWorktreeScript(repo.dir, ["add", "feat/dirty-rm", "HEAD", "dirty"]);
+      expect(addDirty.status, addDirty.stderr).toBe(0);
+      const dirtyDir = join(repo.dir, ".worktrees", "dirty");
+      writeFileSync(join(dirtyDir, "README.md"), "modified\n", "utf8");
+
+      const dirtyRm = await runWorktreeScript(repo.dir, ["rm", "dirty"]);
+      expect(dirtyRm.status).not.toBe(0);
+      expect(lstatSync(join(dirtyDir, "node_modules")).isSymbolicLink()).toBe(true);
+      expect(existsSync(repo.markerPath)).toBe(true);
+
+      // Deduplicated rm foo foo succeeds cleanly.
+      const forceDupRm = await runWorktreeScript(repo.dir, ["rm", "-f", "dirty", "dirty"]);
+      expect(forceDupRm.status, forceDupRm.stderr).toBe(0);
+      expect(existsSync(dirtyDir)).toBe(false);
+
+      // Symlinked .worktrees/<slug> must be rejected without touching external node_modules.
+      const symlinkSlugDir = join(repo.dir, ".worktrees", "ext-link");
+      symlinkSync(externalDir, symlinkSlugDir);
+      const symlinkRm = await runWorktreeScript(repo.dir, ["rm", "-f", "ext-link"]);
+      expect(symlinkRm.status).not.toBe(0);
+      expect(existsSync(extMarker)).toBe(true);
+      expect(lstatSync(symlinkSlugDir).isSymbolicLink()).toBe(true);
+      unlinkSync(symlinkSlugDir);
+
+      // Unknown rm flags must be rejected.
+      const unknownFlagRm = await runWorktreeScript(repo.dir, ["rm", "--bogus", "dirty"]);
+      expect(unknownFlagRm.status).not.toBe(0);
+    } finally {
+      rmSync(externalDir, { recursive: true, force: true });
+      repo.cleanup();
+    }
+  });
+
+  it("rejects option-like branch/base arguments and avoids creating .worktrees on existing-branch conflict", async () => {
+    const repo = makeTempGitRepo();
+    try {
+      const currentBranch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], {
+        cwd: repo.dir,
+        encoding: "utf8",
+      }).trim();
+
+      const conflictRes = await runWorktreeScript(repo.dir, [
+        "add",
+        currentBranch,
+        "HEAD",
+        "conflict",
+      ]);
+      expect(conflictRes.status).not.toBe(0);
+      expect(existsSync(join(repo.dir, ".worktrees"))).toBe(false);
+
+      const dashBranch = await runWorktreeScript(repo.dir, ["add", "-b"]);
+      expect(dashBranch.status).not.toBe(0);
+      const dashBaseAdd = await runWorktreeScript(repo.dir, ["add", "feat/dash-base", "--detach"]);
+      expect(dashBaseAdd.status).not.toBe(0);
+      const dashBaseDetach = await runWorktreeScript(repo.dir, ["detach", "dash-detach", "-f"]);
+      expect(dashBaseDetach.status).not.toBe(0);
+      expect(existsSync(join(repo.dir, ".worktrees"))).toBe(false);
     } finally {
       repo.cleanup();
     }

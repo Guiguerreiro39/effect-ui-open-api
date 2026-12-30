@@ -17,6 +17,8 @@ commit-msg:
 pre-push:
   commands:
     prevent-direct-main-push:
+      # `files:` + `use_stdin: true` + `bash {files}` ensures lefthook always runs
+      # this hook with Git's pre-push stdin ref lines forwarded to the script.
       files: echo scripts/check-branch-push.sh
       use_stdin: true
       run: bash {files}

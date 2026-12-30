@@ -151,15 +151,66 @@ function isKeyEventHandlerFunction(fn: ts.FunctionLikeDeclaration): boolean {
 }
 
 function isHasNavigationModifierCall(node: ts.Node): boolean {
-  if (!ts.isCallExpression(node)) return false;
-  const callee = unwrapExpr(node.expression);
-  if (ts.isIdentifier(callee)) {
-    return callee.text === "hasNavigationModifier";
-  }
-  if (ts.isPropertyAccessExpression(callee)) {
-    return callee.name.text === "hasNavigationModifier";
+  const unwrapped = ts.isExpression(node) ? unwrapExpr(node) : node;
+  if (!ts.isCallExpression(unwrapped)) return false;
+  if (unwrapped.arguments.length < 1) return false;
+  const callee = unwrapExpr(unwrapped.expression);
+  return ts.isIdentifier(callee) && callee.text === "hasNavigationModifier";
+}
+
+function isPositiveGuardTest(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpr(expr);
+  if (isHasNavigationModifierCall(unwrapped)) return true;
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken
+  ) {
+    return isPositiveGuardTest(unwrapped.left) || isPositiveGuardTest(unwrapped.right);
   }
   return false;
+}
+
+function isNegatedGuardTest(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpr(expr);
+  if (
+    ts.isPrefixUnaryExpression(unwrapped) &&
+    unwrapped.operator === ts.SyntaxKind.ExclamationToken
+  ) {
+    return isHasNavigationModifierCall(unwrapped.operand);
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+  ) {
+    return isNegatedGuardTest(unwrapped.left) || isNegatedGuardTest(unwrapped.right);
+  }
+  return false;
+}
+
+function statementAlwaysExits(stmt: ts.Statement): boolean {
+  if (
+    ts.isReturnStatement(stmt) ||
+    ts.isThrowStatement(stmt) ||
+    ts.isContinueStatement(stmt) ||
+    ts.isBreakStatement(stmt)
+  ) {
+    return true;
+  }
+  if (ts.isBlock(stmt)) {
+    return stmt.statements.some(statementAlwaysExits);
+  }
+  if (ts.isIfStatement(stmt) && stmt.elseStatement) {
+    return statementAlwaysExits(stmt.thenStatement) && statementAlwaysExits(stmt.elseStatement);
+  }
+  return false;
+}
+
+function isEarlyExitGuardStatement(stmt: ts.Statement): boolean {
+  return (
+    ts.isIfStatement(stmt) &&
+    isPositiveGuardTest(stmt.expression) &&
+    statementAlwaysExits(stmt.thenStatement)
+  );
 }
 
 function isFunctionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
@@ -171,47 +222,98 @@ function isFunctionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
   );
 }
 
-function functionHasNavigationModifierGuard(fn: ts.FunctionLikeDeclaration | undefined): boolean {
-  if (!fn?.body) return false;
-  let found = false;
-  const visit = (node: ts.Node): void => {
-    if (found) return;
-    if (node !== fn.body && isFunctionLike(node)) return;
-    if (isHasNavigationModifierCall(node)) {
-      found = true;
-      return;
+function isGuardedByControlFlow(node: ts.Node): boolean {
+  let curr: ts.Node = node;
+  while (curr.parent) {
+    const parent = curr.parent;
+
+    if (
+      ts.isBlock(parent) ||
+      ts.isSourceFile(parent) ||
+      ts.isCaseClause(parent) ||
+      ts.isDefaultClause(parent)
+    ) {
+      for (const stmt of parent.statements) {
+        if (stmt === curr) break;
+        if (isEarlyExitGuardStatement(stmt)) return true;
+      }
+    } else if (ts.isIfStatement(parent)) {
+      if (parent.thenStatement === curr && isNegatedGuardTest(parent.expression)) {
+        return true;
+      }
+      if (parent.elseStatement === curr && isPositiveGuardTest(parent.expression)) {
+        return true;
+      }
+    } else if (
+      ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    ) {
+      if (parent.right === curr && isNegatedGuardTest(parent.left)) {
+        return true;
+      }
+    } else if (ts.isConditionalExpression(parent)) {
+      if (parent.whenTrue === curr && isNegatedGuardTest(parent.condition)) {
+        return true;
+      }
+      if (parent.whenFalse === curr && isPositiveGuardTest(parent.condition)) {
+        return true;
+      }
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(fn.body);
-  return found;
+
+    // Do not leak an outer handler's guard into a nested key event listener registration.
+    if (isFunctionLike(parent) && isKeyEventHandlerFunction(parent)) {
+      return false;
+    }
+
+    curr = parent;
+  }
+  return false;
+}
+
+function isDirectKeyAccess(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpr(expr);
+  if (ts.isPropertyAccessExpression(unwrapped) && unwrapped.name.text === "key") {
+    return true;
+  }
+  if (
+    ts.isElementAccessExpression(unwrapped) &&
+    getStringLiteralText(unwrapped.argumentExpression) === "key"
+  ) {
+    return true;
+  }
+  return false;
 }
 
 interface BindingScope {
-  readonly destructuredKeys: Set<string>;
+  readonly keyAliases: Map<string, boolean>;
   readonly navKeyArrays: Map<string, ReadonlyArray<string>>;
   readonly navKeySets: Map<string, ReadonlyArray<string>>;
+  readonly isFunction: boolean;
   readonly inKeyHandler: boolean;
 }
 
-function createScope(inKeyHandler: boolean): BindingScope {
+function createScope(isFunction: boolean, inKeyHandler: boolean): BindingScope {
   return {
-    destructuredKeys: new Set<string>(),
+    keyAliases: new Map<string, boolean>(),
     navKeyArrays: new Map<string, ReadonlyArray<string>>(),
     navKeySets: new Map<string, ReadonlyArray<string>>(),
+    isFunction,
     inKeyHandler,
   };
 }
 
-function collectDestructuredKeyNames(pattern: ts.ObjectBindingPattern, target: Set<string>): void {
+function collectDestructuredKeyNames(
+  pattern: ts.ObjectBindingPattern,
+  target: Map<string, boolean>,
+): void {
   for (const el of pattern.elements) {
     const sourceKey = el.propertyName
       ? getPropertyNameText(el.propertyName)
       : ts.isIdentifier(el.name)
         ? el.name.text
         : undefined;
-    if (sourceKey === "key" && ts.isIdentifier(el.name)) {
-      target.add(el.name.text);
+    if (ts.isIdentifier(el.name)) {
+      target.set(el.name.text, sourceKey === "key");
     }
   }
 }
@@ -228,49 +330,45 @@ function findUnguardedNavigationKeyHandlers(
     ts.ScriptKind.TS,
   );
   const violations: Array<string> = [];
-  const scopes: Array<BindingScope> = [createScope(false)];
-  const guardCache = new WeakMap<ts.FunctionLikeDeclaration, boolean>();
+  const scopes: Array<BindingScope> = [createScope(false, false)];
 
   const currentScope = (): BindingScope => scopes[scopes.length - 1] as BindingScope;
-  const isInKeyHandler = (): boolean => scopes.some((scope) => scope.inKeyHandler);
-
-  const isBoundDestructuredKey = (name: string): boolean => {
+  const isInKeyHandler = (): boolean => {
     for (let i = scopes.length - 1; i >= 0; i -= 1) {
-      if (scopes[i]?.destructuredKeys.has(name)) return true;
+      const scope = scopes[i];
+      if (scope?.isFunction) return scope.inKeyHandler;
     }
     return false;
   };
 
-  const lookupNavKeyArray = (name: string): ReadonlyArray<string> | undefined => {
+  const lookupKeyAlias = (name: string): boolean | undefined => {
     for (let i = scopes.length - 1; i >= 0; i -= 1) {
-      const hit = scopes[i]?.navKeyArrays.get(name);
-      if (hit !== undefined) return hit;
+      const aliases = scopes[i]?.keyAliases;
+      if (aliases?.has(name)) return aliases.get(name);
     }
     return undefined;
   };
 
-  const lookupNavKeySet = (name: string): ReadonlyArray<string> | undefined => {
+  const lookupInScopes = (
+    mapKey: "navKeyArrays" | "navKeySets",
+    name: string,
+  ): ReadonlyArray<string> | undefined => {
     for (let i = scopes.length - 1; i >= 0; i -= 1) {
-      const hit = scopes[i]?.navKeySets.get(name);
-      if (hit !== undefined) return hit;
+      const map = scopes[i]?.[mapKey];
+      if (map?.has(name)) return map.get(name);
     }
     return undefined;
   };
 
   const isKeyExpression = (expr: ts.Expression): boolean => {
     const unwrapped = unwrapExpr(expr);
-    if (ts.isPropertyAccessExpression(unwrapped) && unwrapped.name.text === "key") {
-      return true;
-    }
-    if (
-      ts.isElementAccessExpression(unwrapped) &&
-      getStringLiteralText(unwrapped.argumentExpression) === "key"
-    ) {
+    if (isDirectKeyAccess(unwrapped)) {
       return true;
     }
     if (ts.isIdentifier(unwrapped)) {
-      if (isBoundDestructuredKey(unwrapped.text)) {
-        return true;
+      const bound = lookupKeyAlias(unwrapped.text);
+      if (bound !== undefined) {
+        return bound;
       }
       if (unwrapped.text === "key" && isInKeyHandler()) {
         return true;
@@ -279,21 +377,8 @@ function findUnguardedNavigationKeyHandlers(
     return false;
   };
 
-  const hasGuard = (fn: ts.FunctionLikeDeclaration | undefined): boolean => {
-    if (!fn) return false;
-    const cached = guardCache.get(fn);
-    if (cached !== undefined) return cached;
-    const result = functionHasNavigationModifierGuard(fn);
-    guardCache.set(fn, result);
-    return result;
-  };
-
-  const reportIfUnguarded = (
-    node: ts.Node,
-    enclosingFn: ts.FunctionLikeDeclaration | undefined,
-    detail: string,
-  ): void => {
-    if (hasGuard(enclosingFn)) return;
+  const reportIfUnguarded = (node: ts.Node, detail: string): void => {
+    if (isGuardedByControlFlow(node)) return;
     const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
     violations.push(`${fileLabel}:${line + 1}: unguarded navigation key check (${detail})`);
   };
@@ -301,17 +386,39 @@ function findUnguardedNavigationKeyHandlers(
   const registerVariableDeclaration = (decl: ts.VariableDeclaration): void => {
     const scope = currentScope();
     if (ts.isObjectBindingPattern(decl.name)) {
-      collectDestructuredKeyNames(decl.name, scope.destructuredKeys);
+      collectDestructuredKeyNames(decl.name, scope.keyAliases);
       return;
     }
-    if (!ts.isIdentifier(decl.name) || !decl.initializer) return;
-    const arrKeys = arrayLiteralHasNavKey(decl.initializer);
-    if (arrKeys.length > 0) {
-      scope.navKeyArrays.set(decl.name.text, arrKeys);
+    if (!ts.isIdentifier(decl.name)) return;
+    const name = decl.name.text;
+    if (!decl.initializer) {
+      scope.keyAliases.set(name, false);
+      scope.navKeyArrays.set(name, []);
+      scope.navKeySets.set(name, []);
+      return;
     }
-    const setKeys = newSetHasNavKey(decl.initializer);
-    if (setKeys.length > 0) {
-      scope.navKeySets.set(decl.name.text, setKeys);
+
+    const unwrappedInit = unwrapExpr(decl.initializer);
+    const isAlias =
+      isDirectKeyAccess(unwrappedInit) ||
+      (ts.isIdentifier(unwrappedInit) &&
+        unwrappedInit.text !== name &&
+        (lookupKeyAlias(unwrappedInit.text) ?? (unwrappedInit.text === "key" && isInKeyHandler())));
+    scope.keyAliases.set(name, isAlias);
+
+    if (ts.isArrayLiteralExpression(unwrappedInit)) {
+      scope.navKeyArrays.set(name, arrayLiteralHasNavKey(unwrappedInit));
+      scope.navKeySets.set(name, []);
+    } else if (
+      ts.isNewExpression(unwrappedInit) &&
+      ts.isIdentifier(unwrappedInit.expression) &&
+      unwrappedInit.expression.text === "Set"
+    ) {
+      scope.navKeySets.set(name, newSetHasNavKey(unwrappedInit));
+      scope.navKeyArrays.set(name, []);
+    } else {
+      scope.navKeyArrays.set(name, []);
+      scope.navKeySets.set(name, []);
     }
   };
 
@@ -329,7 +436,7 @@ function findUnguardedNavigationKeyHandlers(
 
   const visit = (node: ts.Node, enclosingFn: ts.FunctionLikeDeclaration | undefined): void => {
     if (isFunctionLike(node)) {
-      const fnScope = createScope(isKeyEventHandlerFunction(node));
+      const fnScope = createScope(true, isKeyEventHandlerFunction(node));
       scopes.push(fnScope);
       for (const param of node.parameters) {
         if (ts.isObjectBindingPattern(param.name)) {
@@ -337,8 +444,16 @@ function findUnguardedNavigationKeyHandlers(
             fnScope.inKeyHandler ||
             (param.type?.getText(sourceFile).includes("KeyboardEvent") ?? false);
           if (isKeyboardParam) {
-            collectDestructuredKeyNames(param.name, fnScope.destructuredKeys);
+            collectDestructuredKeyNames(param.name, fnScope.keyAliases);
+          } else {
+            for (const el of param.name.elements) {
+              if (ts.isIdentifier(el.name)) {
+                fnScope.keyAliases.set(el.name.text, false);
+              }
+            }
           }
+        } else if (ts.isIdentifier(param.name)) {
+          fnScope.keyAliases.set(param.name.text, false);
         }
       }
       if (node.body) {
@@ -352,7 +467,7 @@ function findUnguardedNavigationKeyHandlers(
     }
 
     if (ts.isBlock(node) && enclosingFn?.body !== node) {
-      scopes.push(createScope(false));
+      scopes.push(createScope(false, false));
       registerBlockDeclarations(node.statements);
       ts.forEachChild(node, (child) => visit(child, enclosingFn));
       scopes.pop();
@@ -368,9 +483,9 @@ function findUnguardedNavigationKeyHandlers(
       const leftNavKey = getNavKeyLiteral(node.left);
       const rightNavKey = getNavKeyLiteral(node.right);
       if (rightNavKey !== undefined && isKeyExpression(node.left)) {
-        reportIfUnguarded(node, enclosingFn, rightNavKey);
+        reportIfUnguarded(node, rightNavKey);
       } else if (leftNavKey !== undefined && isKeyExpression(node.right)) {
-        reportIfUnguarded(node, enclosingFn, leftNavKey);
+        reportIfUnguarded(node, leftNavKey);
       }
     }
 
@@ -380,7 +495,7 @@ function findUnguardedNavigationKeyHandlers(
         if (ts.isCaseClause(clause)) {
           const navKey = getNavKeyLiteral(clause.expression);
           if (navKey !== undefined) {
-            reportIfUnguarded(clause, enclosingFn, navKey);
+            reportIfUnguarded(clause, navKey);
           }
         }
       }
@@ -398,17 +513,17 @@ function findUnguardedNavigationKeyHandlers(
         const target = unwrapExpr(callee.expression);
         if (callee.name.text === "includes") {
           const matchedKeys = ts.isIdentifier(target)
-            ? (lookupNavKeyArray(target.text) ?? [])
+            ? (lookupInScopes("navKeyArrays", target.text) ?? [])
             : arrayLiteralHasNavKey(target);
           if (matchedKeys.length > 0) {
-            reportIfUnguarded(node, enclosingFn, matchedKeys.join(", "));
+            reportIfUnguarded(node, matchedKeys.join(", "));
           }
         } else if (callee.name.text === "has") {
           const matchedKeys = ts.isIdentifier(target)
-            ? (lookupNavKeySet(target.text) ?? [])
+            ? (lookupInScopes("navKeySets", target.text) ?? [])
             : newSetHasNavKey(target);
           if (matchedKeys.length > 0) {
-            reportIfUnguarded(node, enclosingFn, matchedKeys.join(", "));
+            reportIfUnguarded(node, matchedKeys.join(", "));
           }
         }
       }
@@ -552,6 +667,113 @@ describe("UI keyboard navigation hygiene", () => {
     );
     expect(nestedViolations).toHaveLength(1);
     expect(nestedViolations[0]).toContain("Home");
+
+    // Member-call other.hasNavigationModifier(event) must NOT satisfy the direct call guard.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        const onKey = (event: KeyboardEvent) => {
+          if (keyboard.hasNavigationModifier(event)) return;
+          if (event.key === "End") {
+            event.preventDefault();
+          }
+        };
+        `,
+        "fixture-guarded-member.ts",
+      ),
+    ).toHaveLength(1);
+
+    // Zero-argument hasNavigationModifier() call must NOT satisfy the guard.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        const onKey = (event: KeyboardEvent) => {
+          if (hasNavigationModifier()) return;
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+          }
+        };
+        `,
+        "fixture-zero-arg-guard.ts",
+      ),
+    ).toHaveLength(1);
+
+    // Guard placed AFTER the key check must NOT protect it.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        const onKey = (event: KeyboardEvent) => {
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+          }
+          if (hasNavigationModifier(event)) return;
+        };
+        `,
+        "fixture-post-check-guard.ts",
+      ),
+    ).toHaveLength(1);
+
+    // Guard inside an unrelated sibling branch must NOT protect the key check.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        const onKey = (event: KeyboardEvent, other: boolean) => {
+          if (other) {
+            if (hasNavigationModifier(event)) return;
+          }
+          if (event.key === "ArrowRight") {
+            event.preventDefault();
+          }
+        };
+        `,
+        "fixture-sibling-branch-guard.ts",
+      ),
+    ).toHaveLength(1);
+
+    // Inverted && condition must NOT protect the key check.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        const onKey = (event: KeyboardEvent) => {
+          if (hasNavigationModifier(event) && event.key === "ArrowLeft") {
+            event.preventDefault();
+          }
+        };
+        `,
+        "fixture-inverted-and.ts",
+      ),
+    ).toHaveLength(1);
+
+    // Non-destructured alias `const k = event.key` must be caught.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        element.addEventListener("keydown", (event) => {
+          const k = event.key;
+          if (k === "ArrowRight") {
+            event.preventDefault();
+          }
+        });
+        `,
+        "fixture-key-alias.ts",
+      ),
+    ).toHaveLength(1);
+
+    // Unrelated nested function inside a key handler must NOT inherit inKeyHandler for bare `key`.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        element.addEventListener("keydown", () => {
+          const helper = (key: string) => {
+            if (key === "ArrowLeft") return true;
+            return false;
+          };
+          return helper("x");
+        });
+        `,
+        "fixture-nested-non-handler.ts",
+      ),
+    ).toEqual([]);
   });
 
   it("allows guarded navigation key handlers and ignores non-keyboard uses of Home/End/ArrowRight", () => {
@@ -585,14 +807,58 @@ describe("UI keyboard navigation hygiene", () => {
     expect(
       findUnguardedNavigationKeyHandlers(
         `
+        const onKey = (event: KeyboardEvent) =>
+          !hasNavigationModifier(event) ? event.key === "ArrowLeft" : false;
+        `,
+        "fixture-guarded-ternary.ts",
+      ),
+    ).toEqual([]);
+
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
         const onKey = (event: KeyboardEvent) => {
-          if (keyboard.hasNavigationModifier(event)) return;
-          if (event.key === "End") {
+          if (!hasNavigationModifier(event)) {
+            if (event.key === "Home") {
+              event.preventDefault();
+            }
+          }
+        };
+        `,
+        "fixture-guarded-enclosing-if.ts",
+      ),
+    ).toEqual([]);
+
+    // Nested callback inside an already-guarded handler inherits its ancestor's guard.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        const onKey = (event: KeyboardEvent, items: ReadonlyArray<string>) => {
+          if (hasNavigationModifier(event)) return;
+          items.forEach(() => {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+            }
+          });
+        };
+        `,
+        "fixture-guarded-nested-callback.ts",
+      ),
+    ).toEqual([]);
+
+    // Inner non-navigation Set shadows outer navigation Set.
+    expect(
+      findUnguardedNavigationKeyHandlers(
+        `
+        const NAV = new Set(["ArrowLeft"]);
+        const onKey = (event: KeyboardEvent) => {
+          const NAV = new Set(["Enter"]);
+          if (NAV.has(event.key)) {
             event.preventDefault();
           }
         };
         `,
-        "fixture-guarded-member.ts",
+        "fixture-shadowed-set.ts",
       ),
     ).toEqual([]);
 

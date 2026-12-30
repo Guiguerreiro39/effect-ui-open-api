@@ -21,6 +21,30 @@ function readGlossary(): string {
   return readRepoFile("GLOSSARY.md");
 }
 
+function extractYamlRunBlock(yaml: string): string {
+  const lines = yaml.split(/\r?\n/);
+  const runHeaderIndex = lines.findIndex((line) => /^[ \t]*run:\s*\|[+-]?\s*$/.test(line));
+  if (runHeaderIndex === -1) return "";
+
+  const keyIndent = lines[runHeaderIndex]?.match(/^[ \t]*/)?.[0].length ?? 0;
+  const blockLines: Array<string> = [];
+  for (let i = runHeaderIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (line.trim().length > 0) {
+      const lineIndent = line.match(/^[ \t]*/)?.[0].length ?? 0;
+      if (lineIndent <= keyIndent) break;
+    }
+    blockLines.push(line);
+  }
+
+  const firstNonEmpty = blockLines.find((line) => line.trim().length > 0) ?? "";
+  const bodyIndent = firstNonEmpty.match(/^[ \t]*/)?.[0] ?? "";
+  return blockLines
+    .map((line) => (line.startsWith(bodyIndent) ? line.slice(bodyIndent.length) : line))
+    .join("\n")
+    .trimEnd();
+}
+
 describe("Ticket #29 delivery, CI, governance, and verification contracts (ADR-0011)", () => {
   it("aligns 5-stage non-root Dockerfile with all 12 canonical ClientConfig keys (omitting VITE_DD_TRACE_SAMPLE_RATE)", () => {
     const dockerfile = readRepoFile("Dockerfile");
@@ -225,7 +249,8 @@ describe("Ticket #36 port-free Contract Dump sync, opt-in Coolify deploy, and do
     expect(deployWorkflow).toContain("exit 0");
     expect(deployWorkflow).toContain("exit 1");
     expect(deployWorkflow).toMatch(/200|300/);
-    const runBlock = deployWorkflow.split("run: |")[1] ?? "";
+    const runBlock = extractYamlRunBlock(deployWorkflow);
+    expect(runBlock.length).toBeGreaterThan(0);
     expect(runBlock).not.toContain("${{ secrets.");
 
     const releaseWorkflow = readRepoFile(".github/workflows/release.yml");
@@ -336,13 +361,23 @@ describe("Spec #39 Wave 2 Kora hardening contracts", () => {
     expect(deployWorkflow).toContain("curl -sS --connect-timeout 15 --max-time 60");
     expect(deployWorkflow).toContain(":latest");
 
-    const runSection = deployWorkflow.split("run: |\n")[1] ?? "";
-    const lines = runSection.split("\n");
-    const firstNonEmpty = lines.find((line) => line.trim().length > 0) ?? "";
-    const indent = firstNonEmpty.match(/^\s*/)?.[0] ?? "";
-    const script = lines
-      .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
-      .join("\n");
+    const script = extractYamlRunBlock(deployWorkflow);
+    expect(script.length).toBeGreaterThan(0);
+
+    // Ensure the YAML block extractor stops before subsequent fields or steps.
+    const syntheticExtracted = extractYamlRunBlock(
+      [
+        "      - name: First",
+        "        run: |",
+        "          echo ok",
+        "",
+        "          echo done",
+        "        continue-on-error: true",
+        "      - name: Second",
+        "        run: echo leaked",
+      ].join("\n"),
+    );
+    expect(syntheticExtracted).toBe("echo ok\n\necho done");
 
     const runWithEnv = (env: {
       readonly COOLIFY_WEBHOOK_URL: string;
