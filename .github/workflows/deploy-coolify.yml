@@ -8,11 +8,6 @@ on:
         required: false
         type: boolean
         default: false
-      tag:
-        description: "Release tag or image version being deployed"
-        required: false
-        type: string
-        default: ""
     secrets:
       COOLIFY_WEBHOOK_URL:
         description: "Coolify deploy webhook URL"
@@ -45,16 +40,20 @@ jobs:
           COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           DEPLOY_FORCE: ${{ inputs.force }}
-          DEPLOY_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
-          if [ -z "${COOLIFY_WEBHOOK_URL:-}" ] || [ -z "${COOLIFY_TOKEN:-}" ]; then
-            echo "::notice::Skipping Coolify deploy: COOLIFY_WEBHOOK_URL and/or COOLIFY_TOKEN secrets are not configured."
+          if [ -z "${COOLIFY_WEBHOOK_URL:-}" ] && [ -z "${COOLIFY_TOKEN:-}" ]; then
+            echo "::notice::Skipping Coolify deploy: COOLIFY_WEBHOOK_URL and COOLIFY_TOKEN secrets are not configured."
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              echo "Skipped Coolify deploy because \`COOLIFY_WEBHOOK_URL\` and/or \`COOLIFY_TOKEN\` secrets are unset." >> "$GITHUB_STEP_SUMMARY"
+              echo "Skipped Coolify deploy because \`COOLIFY_WEBHOOK_URL\` and \`COOLIFY_TOKEN\` secrets are unset." >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 0
+          fi
+
+          if [ -z "${COOLIFY_WEBHOOK_URL:-}" ] || [ -z "${COOLIFY_TOKEN:-}" ]; then
+            echo "::error::Misconfigured Coolify deploy secrets: both COOLIFY_WEBHOOK_URL and COOLIFY_TOKEN must be set (only one is configured)." >&2
+            exit 1
           fi
 
           DEPLOY_URL="$COOLIFY_WEBHOOK_URL"
@@ -77,7 +76,7 @@ jobs:
           BODY_FILE="$(mktemp)"
           trap 'rm -f "$BODY_FILE"' EXIT
 
-          HTTP_STATUS="$(curl -sS --max-time 30 -o "$BODY_FILE" -w '%{http_code}' \
+          HTTP_STATUS="$(curl -sS --connect-timeout 15 --max-time 60 -o "$BODY_FILE" -w '%{http_code}' \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             "$DEPLOY_URL")" || {
             CURL_EXIT=$?
@@ -100,8 +99,5 @@ jobs:
             exit 1
           fi
 
-          if [ -n "${DEPLOY_TAG:-}" ]; then
-            echo "Coolify deploy triggered for ${DEPLOY_TAG} (HTTP ${HTTP_STATUS}, force=${DEPLOY_FORCE:-false})."
-          else
-            echo "Coolify deploy triggered (HTTP ${HTTP_STATUS}, force=${DEPLOY_FORCE:-false})."
-          fi
+          # Coolify webhook redeploys pull :latest unless the image tag is manually pinned in Coolify.
+          echo "Coolify deploy triggered (HTTP ${HTTP_STATUS}, force=${DEPLOY_FORCE:-false}); Coolify pulls :latest unless pinned."

@@ -4,6 +4,7 @@
 .verification
 biome-plugins
 node_modules
+.worktrees
 dist
 coverage
 .env*

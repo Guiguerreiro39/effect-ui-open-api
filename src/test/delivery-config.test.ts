@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
@@ -18,6 +19,30 @@ function readPackageScripts(): Readonly<Record<string, string>> {
 
 function readGlossary(): string {
   return readRepoFile("GLOSSARY.md");
+}
+
+function extractYamlRunBlock(yaml: string): string {
+  const lines = yaml.split(/\r?\n/);
+  const runHeaderIndex = lines.findIndex((line) => /^[ \t]*run:\s*\|[+-]?\s*$/.test(line));
+  if (runHeaderIndex === -1) return "";
+
+  const keyIndent = lines[runHeaderIndex]?.match(/^[ \t]*/)?.[0].length ?? 0;
+  const blockLines: Array<string> = [];
+  for (let i = runHeaderIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (line.trim().length > 0) {
+      const lineIndent = line.match(/^[ \t]*/)?.[0].length ?? 0;
+      if (lineIndent <= keyIndent) break;
+    }
+    blockLines.push(line);
+  }
+
+  const firstNonEmpty = blockLines.find((line) => line.trim().length > 0) ?? "";
+  const bodyIndent = firstNonEmpty.match(/^[ \t]*/)?.[0] ?? "";
+  return blockLines
+    .map((line) => (line.startsWith(bodyIndent) ? line.slice(bodyIndent.length) : line))
+    .join("\n")
+    .trimEnd();
 }
 
 describe("Ticket #29 delivery, CI, governance, and verification contracts (ADR-0011)", () => {
@@ -224,7 +249,8 @@ describe("Ticket #36 port-free Contract Dump sync, opt-in Coolify deploy, and do
     expect(deployWorkflow).toContain("exit 0");
     expect(deployWorkflow).toContain("exit 1");
     expect(deployWorkflow).toMatch(/200|300/);
-    const runBlock = deployWorkflow.split("run: |")[1] ?? "";
+    const runBlock = extractYamlRunBlock(deployWorkflow);
+    expect(runBlock.length).toBeGreaterThan(0);
     expect(runBlock).not.toContain("${{ secrets.");
 
     const releaseWorkflow = readRepoFile(".github/workflows/release.yml");
@@ -308,5 +334,88 @@ describe("Ticket #37 Verification Harness, ADR amendments, and Glossary contract
     const glossary = readGlossary();
     expect(glossary).toContain("**Verification Harness**:");
     expect(glossary).toContain("**FSD Layer**:");
+  });
+});
+
+describe("Spec #39 Wave 2 Kora hardening contracts", () => {
+  it("forwards git pre-push stdin to scripts/check-branch-push.sh via lefthook use_stdin", () => {
+    const lefthook = readRepoFile("lefthook.yml");
+    expect(lefthook).toContain("files: echo scripts/check-branch-push.sh");
+    expect(lefthook).toContain("use_stdin: true");
+    expect(lefthook).toContain("run: bash {files}");
+  });
+
+  it("preserves --ignore-scripts in the Dockerfile prod-deps stage", () => {
+    const dockerfile = readRepoFile("Dockerfile");
+    const prodDepsMatch = dockerfile.match(/FROM base AS prod-deps\n([\s\S]*?)(?:\nFROM |\s*$)/);
+    expect(prodDepsMatch, "Missing prod-deps stage in Dockerfile").not.toBeNull();
+    const prodDepsStage = prodDepsMatch?.[1] ?? "";
+    expect(prodDepsStage).toContain("pnpm install --prod --frozen-lockfile --ignore-scripts");
+  });
+
+  it("hardens deploy-coolify.yml timeouts, drops unused tag input, documents :latest semantics, and validates secret pairing", () => {
+    const deployWorkflow = readRepoFile(".github/workflows/deploy-coolify.yml");
+    expect(deployWorkflow).not.toMatch(/^\s+tag:/m);
+    expect(deployWorkflow).not.toContain("DEPLOY_TAG");
+    expect(deployWorkflow).not.toContain("inputs.tag");
+    expect(deployWorkflow).toContain("curl -sS --connect-timeout 15 --max-time 60");
+    expect(deployWorkflow).toContain(":latest");
+
+    const script = extractYamlRunBlock(deployWorkflow);
+    expect(script.length).toBeGreaterThan(0);
+
+    // Ensure the YAML block extractor stops before subsequent fields or steps.
+    const syntheticExtracted = extractYamlRunBlock(
+      [
+        "      - name: First",
+        "        run: |",
+        "          echo ok",
+        "",
+        "          echo done",
+        "        continue-on-error: true",
+        "      - name: Second",
+        "        run: echo leaked",
+      ].join("\n"),
+    );
+    expect(syntheticExtracted).toBe("echo ok\n\necho done");
+
+    const runWithEnv = (env: {
+      readonly COOLIFY_WEBHOOK_URL: string;
+      readonly COOLIFY_TOKEN: string;
+    }) =>
+      spawnSync("bash", ["-c", script], {
+        env: {
+          PATH: process.env.PATH ?? "",
+          COOLIFY_WEBHOOK_URL: env.COOLIFY_WEBHOOK_URL,
+          COOLIFY_TOKEN: env.COOLIFY_TOKEN,
+        },
+        encoding: "utf8",
+      });
+
+    const bothEmpty = runWithEnv({ COOLIFY_WEBHOOK_URL: "", COOLIFY_TOKEN: "" });
+    expect(bothEmpty.status).toBe(0);
+    expect(bothEmpty.stdout).toContain("::notice::");
+
+    const onlyUrl = runWithEnv({
+      COOLIFY_WEBHOOK_URL: "https://coolify.example.com/api/v1/deploy",
+      COOLIFY_TOKEN: "",
+    });
+    expect(onlyUrl.status).toBe(1);
+    expect(onlyUrl.stderr).toContain("::error::");
+
+    const onlyToken = runWithEnv({
+      COOLIFY_WEBHOOK_URL: "",
+      COOLIFY_TOKEN: "test-token",
+    });
+    expect(onlyToken.status).toBe(1);
+    expect(onlyToken.stderr).toContain("::error::");
+  });
+
+  it("drops the unused tag input from release.yml deploy-coolify job while keeping force and secrets", () => {
+    const releaseWorkflow = readRepoFile(".github/workflows/release.yml");
+    const deployJob = releaseWorkflow.split("deploy-coolify:")[1] ?? "";
+    expect(deployJob).not.toMatch(/^\s+tag:/m);
+    expect(deployJob).toContain("force: false");
+    expect(deployJob).toContain("secrets: inherit");
   });
 });
